@@ -88,6 +88,15 @@ const en = {
 
   steps: { Placed: 'Placed', Preparing: 'Preparing', Delivered: 'Delivered' },
   cancelledNote: '✕ This order was cancelled',
+  cancelOrder: 'Cancel order',
+  cancelConfirm: 'Cancel this order? You can cancel only until the kitchen starts on it.',
+  cancelKeep: 'Keep order',
+  cancelYes: 'Yes, cancel',
+  cancelling: 'Cancelling…',
+  cancelDone: 'Order cancelled.',
+  cannotCancel: 'This order cannot be cancelled now: it has already gone to the kitchen.',
+  inKitchenNote: 'In the kitchen. It can no longer be cancelled.',
+  cancelHint: 'You can cancel until the kitchen starts on it.',
   status: {
     pending: 'Pending', preparing: 'Preparing', delivered: 'Delivered',
     cancelled: 'Cancelled', 'in-progress': 'In Progress', completed: 'Completed',
@@ -188,6 +197,15 @@ const ru = {
 
   steps: { Placed: 'Принят', Preparing: 'Готовится', Delivered: 'Доставлен' },
   cancelledNote: '✕ Этот заказ был отменён',
+  cancelOrder: 'Отменить заказ',
+  cancelConfirm: 'Отменить этот заказ? Отменить можно, пока кухня не начала готовить.',
+  cancelKeep: 'Оставить заказ',
+  cancelYes: 'Да, отменить',
+  cancelling: 'Отменяем…',
+  cancelDone: 'Заказ отменён.',
+  cannotCancel: 'Этот заказ уже нельзя отменить: он передан на кухню.',
+  inKitchenNote: 'Готовится на кухне. Отменить уже нельзя.',
+  cancelHint: 'Отменить можно, пока кухня не начала готовить.',
   status: {
     pending: 'В ожидании', preparing: 'Готовится', delivered: 'Доставлен',
     cancelled: 'Отменён', 'in-progress': 'В работе', completed: 'Выполнено',

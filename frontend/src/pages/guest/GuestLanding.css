@@ -216,6 +216,21 @@
 .gl-track-step.done .gl-track-label, .gl-track-step.active .gl-track-label { color: #0F766E; }
 .gl-track-cancelled { font-size: 13px; font-weight: 700; color: #B91C1C; background: #FEE2E2; border-radius: 8px; padding: 8px 12px; margin: 6px 0 10px; text-align: center; }
 
+/* Guest cancel (only while the order is still pending) */
+.gl-cancel-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 10px; padding-top: 8px; border-top: 1px dashed #E5E7EB; }
+.gl-cancel-hint { font-size: 11px; color: #6B7280; }
+.gl-cancel-btn { background: #fff; border: 1.5px solid #DC2626; color: #DC2626; font-size: 13px; font-weight: 700; border-radius: 999px; padding: 6px 14px; cursor: pointer; white-space: nowrap; }
+.gl-cancel-ask { margin-top: 10px; background: #FEF2F2; border: 1px solid #FECACA; border-radius: 10px; padding: 10px 12px; }
+.gl-cancel-q { font-size: 13px; color: #7F1D1D; margin-bottom: 8px; }
+.gl-cancel-btns { display: flex; gap: 8px; justify-content: flex-end; }
+.gl-cancel-keep { background: #fff; border: 1px solid #D1D5DB; color: #374151; font-size: 13px; font-weight: 600; border-radius: 999px; padding: 6px 14px; cursor: pointer; }
+.gl-cancel-yes { background: #DC2626; border: none; color: #fff; font-size: 13px; font-weight: 700; border-radius: 999px; padding: 6px 14px; cursor: pointer; }
+.gl-cancel-yes:disabled, .gl-cancel-keep:disabled { opacity: .6; cursor: default; }
+.gl-cancel-msg { margin-top: 8px; font-size: 13px; font-weight: 600; border-radius: 8px; padding: 8px 12px; }
+.gl-cancel-msg.ok { background: #F3F4F6; color: #374151; }
+.gl-cancel-msg.no { background: #FEF3C7; color: #92400E; }
+.gl-cancel-note { margin-top: 8px; font-size: 12px; color: #1D4ED8; background: #EFF6FF; border-radius: 8px; padding: 6px 10px; }
+
 /* Cart clear button */
 .gl-cart-clear { background: none; border: none; color: #EF4444; font-size: 13px; font-weight: 700; cursor: pointer; padding: 4px 8px; }
 

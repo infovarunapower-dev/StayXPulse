@@ -126,6 +126,25 @@ const GuestLanding = () => {
       .finally(() => { if (reqLang === langRef.current) setMenuLoading(false); });
   }, [qrToken, lang]);
 
+  // Guest cancel: allowed only while the order is still "pending" (the server checks
+  // again and refuses once the kitchen has it). cancelAsk = order id awaiting "Yes".
+  const [cancelAsk, setCancelAsk]   = useState(null);
+  const [cancelBusy, setCancelBusy] = useState(null);
+  const [cancelMsg, setCancelMsg]   = useState({}); // order id → { ok, text }
+  const cancelOrder = async (id) => {
+    setCancelBusy(id);
+    try {
+      await axios.post(`${BASE}/hotel/guest/${qrToken}/orders/${id}/cancel`);
+      setCancelMsg(m => ({ ...m, [id]: { ok: true, text: t.cancelDone } }));
+    } catch (err) {
+      const d = err.response?.data || {};
+      const text = d.code === 'CANNOT_CANCEL' && d.status === 'preparing' ? t.cannotCancel : (d.message || t.cannotCancel);
+      setCancelMsg(m => ({ ...m, [id]: { ok: false, text } }));
+    } finally {
+      setCancelBusy(null); setCancelAsk(null); loadOrders();
+    }
+  };
+
   const loadOrders = () => {
     axios.get(`${BASE}/hotel/guest/${qrToken}/orders`)
       .then(r => setOrders(r.data.data))
@@ -492,7 +511,7 @@ const GuestLanding = () => {
               : orders.orders.map(o => (
                 <div key={o.id} className="gl-order-card">
                   <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:4}}>
-                    <code style={{fontSize:12,color:'var(--gray-500)',fontFamily:'monospace'}}>{o.id}</code>
+                    <code style={{fontSize:12,color:'var(--gray-500)',fontFamily:'monospace'}}>{o.order_number || o.id}</code>
                     <StatusPill status={o.status} t={t} />
                   </div>
                   <OrderTracker status={o.status} t={t} />
@@ -506,6 +525,26 @@ const GuestLanding = () => {
                     <span>{t.total}</span><span style={{color:'#0D9488'}}>₹{o.total_amount}</span>
                   </div>
                   <div style={{fontSize:11,color:'#9CA3AF',marginTop:4}}>{fmtWhen(o.created_at)}</div>
+                  {cancelMsg[o.id] && (
+                    <div className={cancelMsg[o.id].ok ? 'gl-cancel-msg ok' : 'gl-cancel-msg no'} role="status">{cancelMsg[o.id].text}</div>
+                  )}
+                  {o.status === 'preparing' && !cancelMsg[o.id] && <div className="gl-cancel-note">{t.inKitchenNote}</div>}
+                  {(o.can_cancel ?? o.status === 'pending') && (
+                    cancelAsk === o.id ? (
+                      <div className="gl-cancel-ask">
+                        <div className="gl-cancel-q">{t.cancelConfirm}</div>
+                        <div className="gl-cancel-btns">
+                          <button className="gl-cancel-keep" onClick={() => setCancelAsk(null)} disabled={cancelBusy === o.id}>{t.cancelKeep}</button>
+                          <button className="gl-cancel-yes" onClick={() => cancelOrder(o.id)} disabled={cancelBusy === o.id}>{cancelBusy === o.id ? t.cancelling : t.cancelYes}</button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="gl-cancel-row">
+                        <span className="gl-cancel-hint">{t.cancelHint}</span>
+                        <button className="gl-cancel-btn" onClick={() => setCancelAsk(o.id)}>{t.cancelOrder}</button>
+                      </div>
+                    )
+                  )}
                 </div>
               ))
             }

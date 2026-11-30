@@ -121,6 +121,10 @@ router.delete('/push-token', MW_OPEN, async (req, res) => {
 // Guest order history resets daily at 12:00 noon IST (typical checkout) so a new
 // guest doesn't see the previous guest's requests. Returns the ISO timestamp of
 // the most recent 12:00 noon IST boundary (today's if past noon, else yesterday's).
+// Same SX-… code as the POS integration feed (routes/integration.js shortCode),
+// so guest, hotel staff and the hotel's POS all name an order the same way.
+const orderShortCode = (id) => 'SX-' + (parseInt(String(id).replace(/-/g, '').slice(0, 8), 16) % 1000000).toString().padStart(6, '0');
+
 const GUEST_RESET_HOUR_IST = 12;
 const dailyResetCutoffIso = () => {
   const IST = 5.5 * 3600 * 1000;               // IST = UTC+5:30
@@ -1268,7 +1272,52 @@ router.get('/guest/:qrToken/orders', async (req, res) => {
     // Never cache the guest history: the noon-IST cutoff is time-sensitive, so a
     // stale cached copy could keep showing yesterday's items past the reset.
     res.set('Cache-Control', 'no-store');
-    res.json({ success: true, data: { orders: orders || [], requests: requests || [] } });
+    // order_number = the same SX-… code the hotel's POS shows; can_cancel = only while still "pending"
+    const shaped = (orders || []).map(o => ({ ...o, order_number: orderShortCode(o.id), can_cancel: (o.status || 'pending') === 'pending' }));
+    res.json({ success: true, data: { orders: shaped, requests: requests || [] } });
+  } catch (e) { res.status(500).json({ success: false, message: e.message }); }
+});
+
+// ── Guest cancels their own food order ──────────────────────────────────────
+// Only while the order is still "pending". Once the kitchen has it — the hotel's
+// POS printed the KOT (HMX moves the order to "preparing" BEFORE it prints, see
+// POST /api/integration/food-orders/:id/status) or staff set Preparing here —
+// the guest is told it can no longer be cancelled. The update itself is guarded
+// on status = 'pending', so a cancel and a KOT at the same instant cannot both
+// win: exactly one of them changes the row.
+router.post('/guest/:qrToken/orders/:orderId/cancel', async (req, res) => {
+  try {
+    const { data: room, error } = await supabase.from('rooms').select('id, hotel_id, number, guest_cleared_at').eq('qr_token', req.params.qrToken).eq('is_active', true).single();
+    if (error || !room) return res.status(404).json({ success: false, message: 'Invalid QR' });
+    if (!/^[0-9a-f-]{36}$/i.test(req.params.orderId)) return res.status(404).json({ success: false, message: 'Order not found.' });
+    // the same orders the guest can see on this room's page (since the noon reset / last "clear guest view")
+    const dayCut = dailyResetCutoffIso();
+    const cutoff = room.guest_cleared_at && room.guest_cleared_at > dayCut ? room.guest_cleared_at : dayCut;
+    const { data: o, error: oErr } = await supabase.from('food_orders').select('id, status, total_amount, created_at')
+      .eq('id', req.params.orderId).eq('room_id', room.id).gte('created_at', cutoff).maybeSingle();
+    if (oErr) throw oErr;
+    if (!o) return res.status(404).json({ success: false, message: 'Order not found.' });
+    const refuse = (status) => res.status(409).json({ success: false, code: 'CANNOT_CANCEL', status,
+      message: status === 'delivered' ? 'This order has already been delivered, so it cannot be cancelled.'
+        : status === 'cancelled' ? 'This order is already cancelled.'
+        : 'This order cannot be cancelled now: it has already gone to the kitchen.' });
+    const cur = o.status || 'pending';
+    if (cur !== 'pending') return refuse(cur);
+    const { data: upd, error: uErr } = await supabase.from('food_orders')
+      .update({ status: 'cancelled', updated_at: new Date().toISOString() })
+      .eq('id', o.id).eq('room_id', room.id).eq('status', 'pending').select('id, status').maybeSingle();
+    if (uErr) throw uErr;
+    if (!upd) {
+      // someone moved it first (the KOT printed a moment ago): say what it is now
+      const { data: now } = await supabase.from('food_orders').select('status').eq('id', o.id).maybeSingle();
+      return refuse((now && now.status) || 'preparing');
+    }
+    await sendPushToHotel(room.hotel_id, {
+      title: 'StayXPulse — Order Cancelled by Guest',
+      body: `Room ${room.number} cancelled ${orderShortCode(o.id)} (₹${o.total_amount})`,
+      data: { type: 'food_order', id: o.id, route: '/hotel/food-orders' },
+    });
+    res.json({ success: true, data: { id: o.id, status: 'cancelled' }, message: 'Order cancelled.' });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
