@@ -47,6 +47,7 @@ const en = {
   noRequests: 'No service requests yet',
   requestService: 'Request room service →',
   total: 'Total',
+  taxNote: 'Taxes as applicable will be added in the bill.',
 
   viewCart: '🛒 View Cart',
   item: 'item',
@@ -146,6 +147,7 @@ const ru = {
   noRequests: 'Заявок пока нет',
   requestService: 'Заказать обслуживание →',
   total: 'Итого',
+  taxNote: 'Применимые налоги будут добавлены в счёт.',
 
   viewCart: '🛒 Корзина',
   item: 'товар',

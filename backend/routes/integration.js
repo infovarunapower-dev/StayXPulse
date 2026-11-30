@@ -1,6 +1,10 @@
 // ─────────────────────────────────────────────────────────────────────────────
-//  POS integration — READ-ONLY feed for a hotel's own PMS/POS.
+//  POS integration — feed for a hotel's own PMS/POS.
 //    GET /api/integration/food-orders?since=<ISO>&limit=   (Bearer token)
+//    POST /api/integration/food-orders/:id/status          (Bearer token)
+//        body { status: 'preparing' | 'delivered' | 'cancelled' } — the POS
+//        tells us how far the order is (HMX: KOT printed → preparing,
+//        checked out → delivered, cancelled on the POS → cancelled)
 //    GET /api/integration/menu                             (Bearer token)
 //    GET /api/integration/connection                       (Bearer token)
 //        → hotel name, key mode, room list, menu count (HMX "Test connection")
@@ -8,7 +12,8 @@
 //  Token (integration_tokens) maps to one hotel + a mode:
 //    • live  → real orders only (TEST-marked orders skipped)
 //    • test  → only TEST-marked orders
-//  Everything here only READS existing data — no writes, hotel-scoped, isolated.
+//  The only write is that status change, on the key's own hotel's orders, only
+//  forward (never undoes delivered, never touches a cancelled order). Hotel-scoped, isolated.
 // ─────────────────────────────────────────────────────────────────────────────
 const express  = require('express');
 const router   = express.Router();
@@ -126,6 +131,33 @@ router.get('/food-orders', tokenAuth, async (req, res) => {
     const next_since = cursorRow ? new Date(cursorRow).toISOString() : (sinceIso || new Date(0).toISOString());
     res.set('Cache-Control', 'no-store');
     res.json({ orders: shaped, next_since, has_more: hasMore });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ── Order status from the POS ───────────────────────────────────────────────────
+const POS_STATUSES = ['preparing', 'delivered', 'cancelled'];
+const STATUS_RANK = { pending: 0, preparing: 1, delivered: 2 };
+router.post('/food-orders/:id/status', tokenAuth, async (req, res) => {
+  try {
+    const want = String((req.body && req.body.status) || '').toLowerCase();
+    if (!POS_STATUSES.includes(want)) return res.status(400).json({ error: 'status must be preparing, delivered or cancelled' });
+    if (!/^[0-9a-f-]{36}$/i.test(req.params.id)) return res.status(404).json({ error: 'not found' });
+    const { data: o, error } = await supabase.from('food_orders').select('id, status, guest_note')
+      .eq('id', req.params.id).eq('hotel_id', req.posHotelId).maybeSingle();
+    if (error) throw error;
+    // a live key only touches real orders, a test key only TEST-marked ones (same rule as the feed)
+    if (!o || (req.posMode === 'test') !== isTestNote(o.guest_note)) return res.status(404).json({ error: 'not found' });
+    const cur = (o.status || 'pending').toLowerCase();
+    const forward = cur !== 'cancelled' && (want === 'cancelled' ? cur !== 'delivered' : (STATUS_RANK[cur] ?? 0) < STATUS_RANK[want]);
+    if (!forward) return res.json({ ok: true, changed: false, status: cur });
+    const guard = o.status == null ? 'is' : 'eq';   // only if nobody changed it meanwhile
+    const { data: upd, error: uErr } = await supabase.from('food_orders')
+      .update({ status: want, updated_at: new Date().toISOString() })
+      .eq('id', o.id).eq('hotel_id', req.posHotelId)[guard]('status', o.status).select('status').maybeSingle();
+    if (uErr) throw uErr;
+    res.json({ ok: true, changed: !!upd, status: upd ? upd.status : cur });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

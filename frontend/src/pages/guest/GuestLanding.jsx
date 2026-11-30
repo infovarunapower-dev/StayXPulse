@@ -391,6 +391,9 @@ const GuestLanding = () => {
                 </div>
               </div>
             )}
+            <div className="gl-tax-note" style={{margin:'0 0 12px',padding:'8px 12px',borderRadius:8,background:'#FFFBEB',border:'1px solid #FDE68A',color:'#92400E',fontSize:13,fontWeight:600,textAlign:'center'}}>
+              ⓘ {t.taxNote}
+            </div>
             {menuLoading && (
               <div style={{display:'flex',alignItems:'center',justifyContent:'center',gap:8,padding:'8px 0 12px',fontSize:13,color:'#0D9488',fontWeight:600}}>
                 <span className="gl-spinner" style={{width:15,height:15,borderWidth:2,margin:0}}/> {t.translatingMenu}
@@ -568,9 +571,10 @@ const GuestLanding = () => {
                 placeholder={t.instructionsPlaceholder} value={guestNote} onChange={e=>setNote(e.target.value)} />
             </div>
             <div style={{borderTop:'2px solid #E5E7EB',paddingTop:14}}>
-              <div style={{display:'flex',justifyContent:'space-between',fontWeight:700,fontSize:16,marginBottom:14}}>
+              <div style={{display:'flex',justifyContent:'space-between',fontWeight:700,fontSize:16,marginBottom:4}}>
                 <span>{t.total}</span><span style={{color:'#0D9488'}}>{fmtCur(cartTotal)}</span>
               </div>
+              <div style={{fontSize:12,color:'#92400E',marginBottom:14,textAlign:'right'}}>{t.taxNote}</div>
               <button className="gl-place-btn" onClick={placeOrder} disabled={placing}>
                 {placing ? t.placing : `${t.placeOrder} · ${fmtCur(cartTotal)}`}
               </button>
