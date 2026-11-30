@@ -40,6 +40,9 @@ const HotelAdminMenu = [
   { section: 'Insights', items: [
     { to: '/hotel/analytics',        icon: '📈', label: 'Analytics'         },
   ]},
+  { section: 'Integrations', items: [
+    { to: '/hotel/integrations/hmx', icon: '🔗', label: 'HMX'               },
+  ]},
   { section: 'Account', items: [
     { to: '/hotel/profile',          icon: '🏨', label: 'Hotel Profile'     },
     { to: '/hotel/subscription',     icon: '🧾', label: 'Subscription'      },

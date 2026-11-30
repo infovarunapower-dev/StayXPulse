@@ -877,6 +877,83 @@ router.get('/analytics', MW, async (req, res) => {
 // ════════════════════════════════════════════════════════════════════
 // SUBSCRIPTION HISTORY (trial + paid plans + invoices)
 // ════════════════════════════════════════════════════════════════════
+// ── Integrations → HMX ──────────────────────────────────────────────────────
+// The hotel makes its own key for HMX (the hotel PMS) here. The key opens the
+// read-only feed in routes/integration.js. One live key per hotel: making a new
+// one stops the old one at once. The plain key is returned ONCE and only its
+// hash is stored. Test keys (TEST-marked orders only) are not made here; they
+// are ours, for setting a hotel up.
+const { hashKey, newKey, missingColumn } = require('../utils/integrationKeys');
+const NEEDS_DB = 'The integration needs a database update first. Please contact support.';
+
+const hmxKeyView = (k) => k && {
+  last4: k.token_last4 || null,
+  createdAt: k.created_at,
+  lastUsedAt: k.last_used_at || null,
+};
+
+router.get('/integrations/hmx', MW, async (req, res) => {
+  try {
+    const { data, error } = await supabase.from('integration_tokens')
+      .select('id, mode, token_last4, created_at, last_used_at')
+      .eq('hotel_id', req.hotelId).eq('mode', 'live').eq('is_active', true)
+      .order('created_at', { ascending: false }).limit(1);
+    if (error && missingColumn(error)) return res.json({ success: true, data: { ready: false, key: null, demoUrl: null } });
+    if (error) throw error;
+    const demo = (process.env.HMX_DEMO_URL || '').trim();
+    res.json({
+      success: true,
+      data: {
+        ready: true,
+        key: hmxKeyView((data || [])[0]),
+        // "Not on HMX? See a demo" — shown only once HMX_DEMO_URL is set.
+        demoUrl: demo ? `${demo}${demo.includes('?') ? '&' : '?'}utm_source=stayxpulse&utm_medium=integrations&utm_campaign=hmx_demo&ref=${encodeURIComponent(req.hotelId)}` : null,
+      },
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+async function retireHmxKeys(hotelId, keepId = null) {
+  let q = supabase.from('integration_tokens')
+    .update({ is_active: false, revoked_at: new Date().toISOString() })
+    .eq('hotel_id', hotelId).eq('mode', 'live').eq('is_active', true);
+  if (keepId) q = q.neq('id', keepId);
+  return q;
+}
+
+// Generate / regenerate. The new key is saved first, then every older live key
+// of this hotel stops working at once (a failed save leaves the old key alone).
+router.post('/integrations/hmx/key', MW, async (req, res) => {
+  try {
+    const key = newKey('live');
+    const { data, error } = await supabase.from('integration_tokens').insert({
+      token: null, token_hash: hashKey(key), token_last4: key.slice(-4),
+      hotel_id: req.hotelId, mode: 'live', label: 'HMX (made by the hotel)', is_active: true,
+    }).select('id, token_last4, created_at, last_used_at').single();
+    if (error && (missingColumn(error) || error.code === '23502')) return res.status(409).json({ success: false, message: NEEDS_DB });
+    if (error) throw error;
+    const { error: offErr } = await retireHmxKeys(req.hotelId, data.id);
+    if (offErr) throw offErr;
+    res.json({ success: true, data: { key, info: hmxKeyView(data) } });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// Switch off: the live key stops working; HMX stops receiving orders.
+router.delete('/integrations/hmx/key', MW, async (req, res) => {
+  try {
+    const { error } = await retireHmxKeys(req.hotelId);
+    if (error && missingColumn(error)) return res.status(409).json({ success: false, message: NEEDS_DB });
+    if (error) throw error;
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
 // ─── HOTEL PROFILE ────────────────────────────────────────────────────────────
 // MW_OPEN, not MW: a hotel whose trial has lapsed must still be able to correct
 // its own name/GST — that data feeds the invoice it is about to pay for.

@@ -32,6 +32,7 @@ import Analytics       from './pages/hotel/Analytics';
 import UpgradePlan     from './pages/hotel/UpgradePlan';
 import Subscription    from './pages/hotel/Subscription';
 import HotelProfile    from './pages/hotel/HotelProfile';
+import HMXIntegration  from './pages/hotel/HMXIntegration';
 import GuestLanding    from './pages/guest/GuestLanding';
 
 // Where a signed-in user belongs, by role.
@@ -180,6 +181,7 @@ const App = () => (
         <Route path="/hotel/analytics"         element={<HA><Analytics /></HA>} />
         <Route path="/hotel/upgrade"           element={<HA><UpgradePlan /></HA>} />
         <Route path="/hotel/profile"           element={<HA><HotelProfile /></HA>} />
+        <Route path="/hotel/integrations/hmx"  element={<HA><HMXIntegration /></HA>} />
         <Route path="/hotel/subscription"      element={<HA><Subscription /></HA>} />
 
         <Route path="/"   element={<HomeRedirect />} />

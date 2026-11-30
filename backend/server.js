@@ -83,7 +83,22 @@ app.use('/api/sge/account-status',   limiter(1, 60, 'Rate limit exceeded.'));
 // Sunver Growth Engine daily account list — polled hourly, paged; generous.
 app.use('/api/sge/accounts',         limiter(1, 60, 'Rate limit exceeded.'));
 // POS integration feed — a hotel's PMS polls every ~10s; allow generous headroom.
-app.use('/api/integration',          limiter(1, 120, 'Rate limit exceeded.'));
+// Counted per KEY, not per address: many HMX hotels poll from one HMX server,
+// and an address limit would throttle them all as one. Requests without a key
+// fall back to the address (they get 401 anyway).
+const integrationKeyOf = (req) => {
+  const h = req.headers.authorization || '';
+  const tok = h.startsWith('Bearer ') ? h.slice(7).trim() : '';
+  return tok ? 'k:' + require('crypto').createHash('sha256').update(tok).digest('hex').slice(0, 32) : 'ip:' + req.ip;
+};
+app.use('/api/integration', rateLimit({
+  windowMs: 60 * 1000,
+  max: 120,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: integrationKeyOf,
+  message: { success: false, message: 'Rate limit exceeded.' },
+}));
 
 // Guest QR endpoints are unauthenticated, but they must NOT be limited per IP:
 // an entire hotel shares one NAT address, and the guest page polls for order
