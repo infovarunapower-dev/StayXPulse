@@ -6,14 +6,22 @@
 //        tells us how far the order is (HMX: KOT printed → preparing,
 //        checked out → delivered, cancelled on the POS → cancelled)
 //    GET /api/integration/menu                             (Bearer token)
+//    POST /api/integration/menu/items                      (Bearer token, LIVE key)
+//        body { items: [{ item_id, name, category, price, veg, available,
+//        description, sort_order }] } — HMX keeps the menu: a dish added or
+//        changed in HMX is written here under the SAME id, so room QR order
+//        lines point straight at the HMX dish. A dish removed in HMX arrives
+//        as available:false (never deleted: old orders still point at it).
 //    GET /api/integration/connection                       (Bearer token)
 //        → hotel name, key mode, room list, menu count (HMX "Test connection")
 //
 //  Token (integration_tokens) maps to one hotel + a mode:
 //    • live  → real orders only (TEST-marked orders skipped)
 //    • test  → only TEST-marked orders
-//  The only write is that status change, on the key's own hotel's orders, only
-//  forward (never undoes delivered, never touches a cancelled order). Hotel-scoped, isolated.
+//  Writes: that status change, on the key's own hotel's orders, only forward
+//  (never undoes delivered, never touches a cancelled order); and the menu
+//  write above, only on the key's own hotel's dishes (an id that belongs to
+//  another hotel is refused). Hotel-scoped, isolated.
 // ─────────────────────────────────────────────────────────────────────────────
 const express  = require('express');
 const router   = express.Router();
@@ -186,6 +194,54 @@ router.get('/menu', tokenAuth, async (req, res) => {
 
     res.set('Cache-Control', 'no-store');
     res.json({ items: shaped, prices_include_tax: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ── Menu write (HMX is the menu's home) ───────────────────────────────────────
+// Only the fields HMX owns are written; Russian names, emoji and anything else
+// set here stay as they are. New dishes get HMX's id.
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+router.post('/menu/items', tokenAuth, async (req, res) => {
+  try {
+    if (req.posMode !== 'live') return res.status(403).json({ error: 'the menu is changed with the live key only' });
+    const list = Array.isArray(req.body && req.body.items) ? req.body.items : null;
+    if (!list || !list.length) return res.status(400).json({ error: 'items[] required' });
+    if (list.length > 300) return res.status(400).json({ error: 'at most 300 items per call' });
+    const rejected = [];
+    const rows = [];
+    const seen = new Set();
+    for (const i of list) {
+      const id = String((i && i.item_id) || '');
+      const name = String((i && i.name) || '').trim();
+      const category = String((i && i.category) || '').trim() || 'Other';
+      const price = Number(i && i.price);
+      if (!UUID_RE.test(id)) { rejected.push({ item_id: id, error: 'item_id must be a uuid' }); continue; }
+      if (seen.has(id)) { rejected.push({ item_id: id, error: 'sent twice' }); continue; }
+      if (!name) { rejected.push({ item_id: id, error: 'name required' }); continue; }
+      if (!Number.isFinite(price) || price < 0) { rejected.push({ item_id: id, error: 'price must be 0 or more' }); continue; }
+      seen.add(id);
+      rows.push({
+        id, hotel_id: req.posHotelId, name: name.slice(0, 200), category: category.slice(0, 120), price,
+        is_veg: i.veg !== false, is_available: i.available !== false,
+        description: i.description == null ? '' : String(i.description).slice(0, 1000),
+        sort_order: Number.isFinite(Number(i.sort_order)) ? Math.trunc(Number(i.sort_order)) : 0,
+      });
+    }
+    // an id already used by ANOTHER hotel is never touched
+    let ok = rows;
+    if (rows.length) {
+      const { data: have, error } = await supabase.from('food_items').select('id, hotel_id').in('id', rows.map(r => r.id));
+      if (error) throw error;
+      const foreign = new Set((have || []).filter(h => h.hotel_id !== req.posHotelId).map(h => h.id));
+      ok = rows.filter(r => { if (foreign.has(r.id)) { rejected.push({ item_id: r.id, error: 'id belongs to another hotel' }); return false; } return true; });
+    }
+    if (ok.length) {
+      const { error: upErr } = await supabase.from('food_items').upsert(ok, { onConflict: 'id' });
+      if (upErr) throw upErr;
+    }
+    res.json({ ok: true, saved: ok.map(r => r.id), rejected });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
