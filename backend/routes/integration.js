@@ -71,7 +71,8 @@ router.get('/food-orders', tokenAuth, async (req, res) => {
     // are exactly the first `scanCap` rows overall. (Before, the rows were capped
     // BEFORE sorting, so with many changes at once an order could be skipped.)
     const scanCap = limit * 2; // headroom for the live/test filter
-    const COLS = 'id, room_number, items, total_amount, guest_note, status, created_at, updated_at';
+    // order_type / outlet_name / table_no: Restaurant QR orders (migration 029)
+    const COLS = 'id, room_number, items, total_amount, guest_note, status, created_at, updated_at, order_type, outlet_name, table_no';
     let fresh = supabase.from('food_orders').select(COLS).eq('hotel_id', req.posHotelId).is('updated_at', null);
     let changed = supabase.from('food_orders').select(COLS).eq('hotel_id', req.posHotelId).not('updated_at', 'is', null);
     if (sinceIso) { fresh = fresh.gt('created_at', sinceIso); changed = changed.gt('updated_at', sinceIso); }
@@ -109,6 +110,12 @@ router.get('/food-orders', tokenAuth, async (req, res) => {
       return {
         id: o.id,
         order_number: shortCode(o.id),
+        // 'room' (room QR, matched to the guest in that room) | 'restaurant'
+        // (restaurant table QR: room_number is NOT a room; outlet_name +
+        // table_no say which restaurant table ordered)
+        order_type: o.order_type === 'restaurant' ? 'restaurant' : 'room',
+        outlet_name: o.order_type === 'restaurant' ? (o.outlet_name || o.room_number || null) : null,
+        table_no: o.order_type === 'restaurant' ? (o.table_no || null) : null,
         room_number: o.room_number,
         guest_name: null,
         guest_phone: null,
@@ -255,13 +262,17 @@ router.get('/connection', tokenAuth, async (req, res) => {
   try {
     const [{ data: hotel, error: hErr }, { data: rooms, error: rErr }, { count: menuItems, error: mErr }] = await Promise.all([
       supabase.from('hotels').select('id, hotel_name').eq('id', req.posHotelId).maybeSingle(),
-      supabase.from('rooms').select('number, type, floor, is_active').eq('hotel_id', req.posHotelId),
+      supabase.from('rooms').select('number, type, floor, is_active, kind, outlet_name, table_no').eq('hotel_id', req.posHotelId),
       supabase.from('food_items').select('id', { count: 'exact', head: true }).eq('hotel_id', req.posHotelId),
     ]);
     if (hErr) throw hErr;
     if (rErr) throw rErr;
     if (mErr) throw mErr;
+    // Restaurant table QRs: HMX checks each table exists on its POS (an order lands on the table of that name)
+    const restaurant_tables = (rooms || []).filter(r => r.kind === 'restaurant' && r.is_active !== false && r.table_no)
+      .map(r => ({ restaurant: r.outlet_name || null, table: String(r.table_no).trim() }));
     const list = (rooms || [])
+      .filter(r => r.kind !== 'restaurant')   // Restaurant QRs are not rooms
       .map(r => ({ number: String(r.number || '').trim(), type: r.type || null, floor: r.floor || null, active: r.is_active !== false }))
       .filter(r => r.number)
       .sort((x, y) => x.number.localeCompare(y.number, undefined, { numeric: true }));
@@ -272,6 +283,7 @@ router.get('/connection', tokenAuth, async (req, res) => {
       mode: req.posMode,
       rooms: list,
       room_count: list.filter(r => r.active).length,
+      restaurant_tables,
       menu_items: menuItems || 0,
       prices_include_tax: true,
     });

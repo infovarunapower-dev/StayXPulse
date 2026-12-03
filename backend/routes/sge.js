@@ -65,7 +65,7 @@ async function progressFor(hotel) {
   const sevenAgo = new Date(Date.now() - 7 * DAY).toISOString();
   const st = statusOf(hotel);
   const [rooms, menu, ordersTotal, orders7, firstOrder, lastPaid, lastLogin] = await Promise.all([
-    supabase.from('rooms').select('*', { count: 'exact', head: true }).eq('hotel_id', id),
+    supabase.from('rooms').select('*', { count: 'exact', head: true }).eq('hotel_id', id).eq('kind', 'room'),
     supabase.from('food_items').select('*', { count: 'exact', head: true }).eq('hotel_id', id),
     supabase.from('food_orders').select('*', { count: 'exact', head: true }).eq('hotel_id', id),
     supabase.from('food_orders').select('*', { count: 'exact', head: true }).eq('hotel_id', id).gte('created_at', sevenAgo),

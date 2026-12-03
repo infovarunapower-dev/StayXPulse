@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import toast from 'react-hot-toast';
 import api from '../utils/api';
+import { orderPlace, isRestoOrder } from '../utils/orderPlace';
 import { playOrderChime, playServiceChime, playWakeAlarm, unlockAudio } from '../utils/chime';
 
 const POLL_MS = 5000;
@@ -90,11 +91,14 @@ export default function useNewOrderAlert(enabled) {
           const first = freshOrders[0];
           const total = freshOrders.reduce((s, o) => s + (Number(o.total_amount) || 0), 0);
           const label = freshOrders.length === 1
-            ? `New food order — Room ${first.room_number} • ${inr(first.total_amount)}`
-            : `${freshOrders.length} new food orders • ${inr(total)}`;
+            ? (isRestoOrder(first)
+                ? `New Resto order — ${orderPlace(first).replace(/^Resto · /, '')} • ${inr(first.total_amount)}`
+                : `New food order — Room ${first.room_number} • ${inr(first.total_amount)}`)
+            : `${freshOrders.length} new food orders${freshOrders.some(isRestoOrder) ? ` (${freshOrders.filter(isRestoOrder).length} Resto)` : ''} • ${inr(total)}`;
           playOrderChime();
-          toast(label, { icon: '🍽', duration: 8000 });
-          notify('StayXPulse — new food order', label);
+          const oneResto = freshOrders.length === 1 && isRestoOrder(first);
+          toast(label, { icon: oneResto ? '🍴' : '🍽', duration: 8000 });
+          notify(oneResto ? 'StayXPulse — new Resto order' : 'StayXPulse — new food order', label);
         }
 
         if (freshReqs.length) {

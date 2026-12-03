@@ -38,7 +38,7 @@ router.get('/stats', masterAuth, async (req, res) => {
     ] = await Promise.all([
       supabase.from('hotels').select('*', { count: 'exact', head: true }),
       supabase.from('hotels').select('*', { count: 'exact', head: true }).eq('subscription_status', 'active'),
-      supabase.from('rooms').select('*', { count: 'exact', head: true }),
+      supabase.from('rooms').select('*', { count: 'exact', head: true }).eq('kind', 'room'),
       supabase.from('food_orders').select('*', { count: 'exact', head: true }).gte('created_at', dayStart),
       supabase.from('food_orders').select('*', { count: 'exact', head: true }).eq('status', 'pending'),
       supabase.from('food_orders').select('total_amount, status'),

@@ -61,6 +61,22 @@ const OrderTracker = ({ status, t }) => {
   );
 };
 
+// Restaurant QR: one QR on every table, so this phone gets its own random id
+// (kept in the browser) and sees / cancels only the orders it placed.
+const DEVICE_KEY = 'sxp_guest_device';
+const guestDeviceId = () => {
+  try {
+    let id = localStorage.getItem(DEVICE_KEY);
+    if (!id || !/^[A-Za-z0-9_-]{12,64}$/.test(id)) {
+      const a = new Uint8Array(16);
+      (window.crypto || window.msCrypto).getRandomValues(a);
+      id = 'g' + Array.from(a, b => b.toString(16).padStart(2, '0')).join('');
+      localStorage.setItem(DEVICE_KEY, id);
+    }
+    return id;
+  } catch { return null; }
+};
+
 const GuestLanding = () => {
   const { qrToken }      = useParams();
   const [page,   setPage] = useState(null); // null=loading, 'error', 'app'
@@ -73,6 +89,7 @@ const GuestLanding = () => {
   const [placing,setPlace] = useState(false);
   const [success,setSuccess]=useState('');
   const [guestNote,setNote]=useState('');
+  const device = React.useMemo(guestDeviceId, []);
   const [showCart,setShowCart]=useState(false);
   const [menuCat,   setMenuCat]   = useState('all');  // category chip filter
   const [menuSearch,setMenuSearch]= useState('');
@@ -116,7 +133,10 @@ const GuestLanding = () => {
     axios.get(`${BASE}/hotel/guest/${qrToken}`, { params: { lang } })
       .then(r => {
         if (reqLang !== langRef.current) return;   // a newer switch superseded this
-        setHotel(r.data.data.hotel); setRoom(r.data.data.room); setMenu(r.data.data.menu); setPage('app');
+        setHotel(r.data.data.hotel); setRoom(r.data.data.room); setMenu(r.data.data.menu);
+        // Restaurant QR opens straight on the menu (no room services there)
+        if (r.data.data.room?.kind === 'restaurant') setTab(tb => (tb === 'service' ? 'menu' : tb));
+        setPage('app');
         setActive(r.data.data.active !== false);
 
         if (Array.isArray(r.data.data.serviceOptions) && r.data.data.serviceOptions.length) setServices(r.data.data.serviceOptions);
@@ -134,7 +154,7 @@ const GuestLanding = () => {
   const cancelOrder = async (id) => {
     setCancelBusy(id);
     try {
-      await axios.post(`${BASE}/hotel/guest/${qrToken}/orders/${id}/cancel`);
+      await axios.post(`${BASE}/hotel/guest/${qrToken}/orders/${id}/cancel`, { device });
       setCancelMsg(m => ({ ...m, [id]: { ok: true, text: t.cancelDone } }));
     } catch (err) {
       const d = err.response?.data || {};
@@ -146,7 +166,7 @@ const GuestLanding = () => {
   };
 
   const loadOrders = () => {
-    axios.get(`${BASE}/hotel/guest/${qrToken}/orders`)
+    axios.get(`${BASE}/hotel/guest/${qrToken}/orders`, { params: { device } })
       .then(r => setOrders(r.data.data))
       .catch(() => {});
   };
@@ -184,9 +204,12 @@ const GuestLanding = () => {
 
   const placeOrder = async () => {
     if (cart.length===0) return;
+    const resto = room?.kind === 'restaurant';
     setPlace(true);
     try {
-      await axios.post(`${BASE}/hotel/guest/${qrToken}/order`, { items:cart, guestNote });
+      await axios.post(`${BASE}/hotel/guest/${qrToken}/order`, resto
+        ? { items:cart, guestNote, device }
+        : { items:cart, guestNote });
       setCart([]); setNote(''); setShowCart(false);
       setSuccess(t.orderPlaced);
       setTimeout(()=>setSuccess(''), 5000);
@@ -321,8 +344,13 @@ const GuestLanding = () => {
             ? <img src={hotel.logoUrl} alt="logo" className="gl-logo"/>
             : <div className="gl-logo-placeholder">🏨</div>}
           <div style={{ minWidth: 0 }}>
-            <div className="gl-hotel-name">{hotel.hotelName}</div>
-            <div className="gl-room-info">{t.room} {room.number} &nbsp;·&nbsp; {translateRoomType(room.type, lang)}</div>
+            {room.kind === 'restaurant' ? (<>
+              <div className="gl-hotel-name">{room.outletName || hotel.hotelName}</div>
+              <div className="gl-room-info">🍴 {t.tableShort} {room.tableNo} &nbsp;·&nbsp; {room.outletName ? hotel.hotelName : t.restoMenu}</div>
+            </>) : (<>
+              <div className="gl-hotel-name">{hotel.hotelName}</div>
+              <div className="gl-room-info">{t.room} {room.number} &nbsp;·&nbsp; {translateRoomType(room.type, lang)}</div>
+            </>)}
             <div className="gl-hotel-phone">📞 {hotel.phone}</div>
           </div>
 
@@ -355,7 +383,7 @@ const GuestLanding = () => {
           { id:'service', icon:'🛎', label:t.tabService },
           { id:'menu',    icon:'🍽', label:t.tabMenu    },
           { id:'orders',  icon:'📋', label:t.tabOrders  },
-        ].map(t => (
+        ].filter(x => !(room.kind === 'restaurant' && x.id === 'service')).map(t => (
           <button key={t.id} className={`gl-tab ${tab===t.id?'active':''}`} onClick={()=>setTab(t.id)}>
             <span>{t.icon}</span> {t.label}
           </button>
@@ -365,7 +393,7 @@ const GuestLanding = () => {
       {/* Body */}
       <div className="gl-body">
         {/* ── Room Service ── */}
-        {tab==='service' && (
+        {tab==='service' && room.kind !== 'restaurant' && (
           <div>
             <div className="gl-section-title">{t.helpTitle}</div>
             <div className="gl-service-grid">
@@ -524,7 +552,7 @@ const GuestLanding = () => {
                   <div style={{borderTop:'1px solid #E5E7EB',marginTop:8,paddingTop:8,display:'flex',justifyContent:'space-between',fontSize:14,fontWeight:700}}>
                     <span>{t.total}</span><span style={{color:'#0D9488'}}>₹{o.total_amount}</span>
                   </div>
-                  <div style={{fontSize:11,color:'#9CA3AF',marginTop:4}}>{fmtWhen(o.created_at)}</div>
+                  <div style={{fontSize:11,color:'#9CA3AF',marginTop:4}}>{fmtWhen(o.created_at)}{o.table_no ? ` · ${t.tableShort} ${o.table_no}` : ''}</div>
                   {cancelMsg[o.id] && (
                     <div className={cancelMsg[o.id].ok ? 'gl-cancel-msg ok' : 'gl-cancel-msg no'} role="status">{cancelMsg[o.id].text}</div>
                   )}
@@ -549,6 +577,7 @@ const GuestLanding = () => {
               ))
             }
 
+            {room.kind !== 'restaurant' && (<>
             <div className="gl-section-title" style={{marginTop:20}}>{t.serviceRequests}</div>
             {orders.requests.length===0
               ? <div className="gl-empty-block">
@@ -568,6 +597,7 @@ const GuestLanding = () => {
                 </div>
               ))
             }
+            </>)}
           </div>
         )}
       </div>
@@ -604,6 +634,9 @@ const GuestLanding = () => {
                 <div style={{fontWeight:700,fontSize:14,color:'#0D9488',minWidth:56,textAlign:'right'}}>₹{c.price*c.quantity}</div>
               </div>
             ))}
+            {room.kind === 'restaurant' && (
+              <div style={{padding:'12px 0 0',fontSize:14,fontWeight:700,color:'#0F766E'}}>🍴 {t.tableShort} {room.tableNo} · {room.outletName}</div>
+            )}
             <div style={{padding:'12px 0'}}>
               <label style={{display:'block',fontSize:13,fontWeight:600,color:'#374151',marginBottom:6}}>{t.instructionsLabel}</label>
               <textarea rows={2} style={{width:'100%',padding:'8px 12px',border:'1.5px solid #E5E7EB',borderRadius:8,fontFamily:'inherit',fontSize:13,resize:'none'}}

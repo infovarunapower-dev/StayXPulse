@@ -17,6 +17,8 @@ const en = {
   language: 'Language',
 
   room: 'Room',
+  restoMenu: 'Restaurant menu',
+  tableShort: 'Table',
 
   tabService: 'Room Service',
   tabMenu: 'Food Menu',
@@ -126,6 +128,8 @@ const ru = {
   language: 'Язык',
 
   room: 'Номер',
+  restoMenu: 'Меню ресторана',
+  tableShort: 'Столик',
 
   tabService: 'Обслуживание',
   tabMenu: 'Меню',

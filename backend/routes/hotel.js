@@ -181,6 +181,10 @@ const isHotelSubActive = (h) => {
   return !!(active || trialing);
 };
 
+// Restaurant QR guest phone id: random, made by the guest page and kept in its
+// browser. Only a short token of safe characters is accepted.
+const guestDevice = (v) => { const s = String(v || '').trim(); return /^[A-Za-z0-9_-]{12,64}$/.test(s) ? s : null; };
+
 // "Today"/"Yesterday" filters use Indian midnight, not server (UTC) midnight —
 // the server runs in UTC where midnight is 5:30 AM IST, which hid late-evening
 // requests from the "Today" view for Indian hotels.
@@ -196,11 +200,18 @@ const istDayStartIso = (daysAgo = 0) => {
 // ════════════════════════════════════════════════════════════════════
 router.get('/rooms', MW, async (req, res) => {
   try {
-    const { data, error } = await supabase
+    let query = supabase
       .from('rooms')
       .select('*')
       .eq('hotel_id', req.hotelId)
-      .order('number', { ascending: true });
+      // Room QRs by default; ?kind=restaurant lists the Restaurant QRs (migration 029)
+      .eq('kind', req.query.kind === 'restaurant' ? 'restaurant' : 'room');
+    if (req.query.kind === 'restaurant') query = query.eq('is_active', true);   // removed ones are kept only for their orders
+    const { data, error } = await query.order('number', { ascending: true });
+    if (!error && req.query.kind === 'restaurant') {
+      // restaurant, then table in natural order (T2 before T10)
+      data.sort((x, y) => String(x.outlet_name || '').localeCompare(String(y.outlet_name || '')) || String(x.table_no || '').localeCompare(String(y.table_no || ''), undefined, { numeric: true }));
+    }
     if (error) throw error;
     res.json({ success: true, data });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
@@ -223,8 +234,9 @@ router.post('/rooms', [...MW, body('number').trim().notEmpty().withMessage('Room
     const planName = hotelRow?.plans?.name || null;
     const limit = onTrial ? TRIAL_ROOM_LIMIT : (hotelRow?.plans?.max_rooms ?? null);
     if (limit != null && Number.isFinite(limit)) {
+      // Restaurant QRs are not rooms: they never count towards the plan's room limit
       const { count } = await supabase.from('rooms')
-        .select('*', { count: 'exact', head: true }).eq('hotel_id', req.hotelId);
+        .select('*', { count: 'exact', head: true }).eq('hotel_id', req.hotelId).eq('kind', 'room');
       if ((count || 0) >= limit) {
         return res.status(403).json({
           success: false,
@@ -282,9 +294,97 @@ router.patch('/rooms/:id', MW, async (req, res) => {
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
+// ════════════════════════════════════════════════════════════════════
+// RESTAURANT QR — the hotel adds its restaurant TABLES the same way it adds
+// rooms: each table gets its own QR. Stored as a `rooms` row with
+// kind = 'restaurant', outlet_name (restaurant) and table_no (the table number
+// or name the hotel uses); `number` = "<restaurant> · Table <table>" keeps it
+// unique. Guest page, ordering, cancel, alerts and the HMX feed are the same as
+// for a room; its orders carry order_type = 'restaurant' + restaurant + table.
+// ════════════════════════════════════════════════════════════════════
+const cleanName = (v, max) => String(v || '').replace(/\s+/g, ' ').trim().slice(0, max);
+const tableKey  = (outlet, table) => `${outlet} · Table ${table}`;
+
+router.post('/restaurants/tables', MW, async (req, res) => {
+  try {
+    const outlet = cleanName(req.body.outlet, 60);
+    const table  = cleanName(req.body.table, 20);
+    if (!outlet) return res.status(400).json({ success: false, message: 'Restaurant name is required.' });
+    if (!table)  return res.status(400).json({ success: false, message: 'Table number or name is required.' });
+    const number = tableKey(outlet, table);
+    const { data: exists } = await supabase.from('rooms').select('id').eq('hotel_id', req.hotelId).eq('number', number);
+    if (exists && exists.length) return res.status(409).json({ success: false, message: `Table ${table} already exists in ${outlet}.` });
+    const { data, error } = await supabase.from('rooms')
+      .insert({ hotel_id: req.hotelId, number, type: 'Standard', floor: null, is_active: true, kind: 'restaurant', outlet_name: outlet, table_no: table })
+      .select().single();
+    if (error) {
+      if (/kind|outlet_name|table_no|column|schema cache/i.test(error.message || '')) return res.status(400).json({ success: false, message: 'Restaurant QR is being set up (migration 029). Try again shortly.' });
+      throw error;
+    }
+    res.status(201).json({ success: true, data });
+  } catch (e) { res.status(500).json({ success: false, message: e.message }); }
+});
+
+// Change a table's number/name (or move it to another restaurant name). The
+// printed QR keeps working (it carries the token); new orders carry the new name.
+router.patch('/restaurants/tables/:id', MW, async (req, res) => {
+  try {
+    const outlet = cleanName(req.body.outlet, 60);
+    const table  = cleanName(req.body.table, 20);
+    if (!outlet || !table) return res.status(400).json({ success: false, message: 'Restaurant name and table are required.' });
+    const number = tableKey(outlet, table);
+    const { data: clash } = await supabase.from('rooms').select('id').eq('hotel_id', req.hotelId).eq('number', number).neq('id', req.params.id);
+    if (clash && clash.length) return res.status(409).json({ success: false, message: `Table ${table} already exists in ${outlet}.` });
+    const { data, error } = await supabase.from('rooms').update({ number, outlet_name: outlet, table_no: table })
+      .eq('id', req.params.id).eq('hotel_id', req.hotelId).eq('kind', 'restaurant').select().maybeSingle();
+    if (error) throw error;
+    if (!data) return res.status(404).json({ success: false, message: 'Table not found.' });
+    res.json({ success: true, data });
+  } catch (e) { res.status(500).json({ success: false, message: e.message }); }
+});
+
+// Rename a restaurant: every one of its tables follows.
+router.post('/restaurants/rename', MW, async (req, res) => {
+  try {
+    const from = cleanName(req.body.from, 60);
+    const to   = cleanName(req.body.to, 60);
+    if (!from || !to) return res.status(400).json({ success: false, message: 'Restaurant name is required.' });
+    const { data: tables, error } = await supabase.from('rooms').select('id, table_no')
+      .eq('hotel_id', req.hotelId).eq('kind', 'restaurant').eq('is_active', true).eq('outlet_name', from);
+    if (error) throw error;
+    if (!tables || !tables.length) return res.status(404).json({ success: false, message: 'Restaurant not found.' });
+    if (from === to) return res.json({ success: true, data: { updated: 0 } });
+    const { data: clash } = await supabase.from('rooms').select('id').eq('hotel_id', req.hotelId)
+      .in('number', tables.map(t => tableKey(to, t.table_no)));
+    if (clash && clash.length) return res.status(409).json({ success: false, message: `${to} already has a table with the same number. Rename that one first.` });
+    for (const t of tables) {
+      const { error: e } = await supabase.from('rooms').update({ outlet_name: to, number: tableKey(to, t.table_no) }).eq('id', t.id).eq('hotel_id', req.hotelId);
+      if (e) throw e;
+    }
+    res.json({ success: true, data: { updated: tables.length } });
+  } catch (e) { res.status(500).json({ success: false, message: e.message }); }
+});
+
+// Remove a table's QR: it stops working at once, but the row is kept (switched
+// off and renamed out of the way) so the table's past orders stay in the
+// reports — deleting the row would delete its orders with it.
+router.delete('/restaurants/tables/:id', MW, async (req, res) => {
+  try {
+    const { data: r } = await supabase.from('rooms').select('id, number')
+      .eq('id', req.params.id).eq('hotel_id', req.hotelId).eq('kind', 'restaurant').maybeSingle();
+    if (!r) return res.status(404).json({ success: false, message: 'Table not found.' });
+    const { error } = await supabase.from('rooms')
+      .update({ is_active: false, number: `${r.number} (removed ${new Date().toISOString().slice(0, 16)})` })
+      .eq('id', r.id).eq('hotel_id', req.hotelId);
+    if (error) throw error;
+    res.json({ success: true, message: 'Table QR removed' });
+  } catch (e) { res.status(500).json({ success: false, message: e.message }); }
+});
+
 router.delete('/rooms/:id', MW, async (req, res) => {
   try {
-    const { error } = await supabase.from('rooms').delete().eq('id', req.params.id).eq('hotel_id', req.hotelId);
+    // rooms only: a Restaurant QR is removed through DELETE /restaurants/:id, which keeps its orders
+    const { error } = await supabase.from('rooms').delete().eq('id', req.params.id).eq('hotel_id', req.hotelId).eq('kind', 'room');
     if (error) throw error;
     res.json({ success: true, message: 'Room deleted' });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
@@ -1112,12 +1212,15 @@ router.get('/guest/:qrToken', async (req, res) => {
     //    its ACTIVE options;
     //  • hotel only added extras (legacy) → built-in defaults + its active extras;
     //  • hotel never touched it → built-in defaults.
-    const { data: allSvc } = await supabase.from('service_options')
+    const isResto = room.kind === 'restaurant';
+    const { data: allSvc } = isResto ? { data: null } : await supabase.from('service_options')
       .select('icon, label, is_active, is_default').eq('hotel_id', hotel.id)
       .order('is_default', { ascending: false }).order('sort_order', { ascending: true }).order('created_at', { ascending: true });
     const defaults = require('../utils/defaultServices');
     let serviceOptions;
-    if (!allSvc || allSvc.length === 0) {
+    if (isResto) {
+      serviceOptions = [];                 // a restaurant table has no room services
+    } else if (!allSvc || allSvc.length === 0) {
       serviceOptions = defaults;
     } else {
       const active = allSvc.filter(r => r.is_active).map(r => ({ icon: r.icon, label: r.label }));
@@ -1127,7 +1230,7 @@ router.get('/guest/:qrToken', async (req, res) => {
     // `active` tells the guest page whether this hotel's subscription is live.
     // When false, the page shows a "temporarily unavailable" notice and the
     // order/request POSTs below also refuse — ordering stops until the hotel pays.
-    res.json({ success: true, data: { active: isHotelSubActive(hotel), hotel: { _id: hotel.id, hotelName: hotel.hotel_name, phone: hotel.phone, logoUrl: hotel.logo_url }, room: { _id: room.id, number: room.number, type: room.type, wifiSsid: room.wifi_ssid || null, wifiPassword: room.wifi_password || null }, menu, serviceOptions, kitchen: kitchenStatus(hotel) } });
+    res.json({ success: true, data: { active: isHotelSubActive(hotel), hotel: { _id: hotel.id, hotelName: hotel.hotel_name, phone: hotel.phone, logoUrl: hotel.logo_url }, room: { _id: room.id, number: room.number, type: room.type, kind: isResto ? 'restaurant' : 'room', outletName: isResto ? (room.outlet_name || null) : null, tableNo: isResto ? (room.table_no || null) : null, wifiSsid: isResto ? null : (room.wifi_ssid || null), wifiPassword: isResto ? null : (room.wifi_password || null) }, menu, serviceOptions, kitchen: kitchenStatus(hotel) } });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
@@ -1194,15 +1297,29 @@ router.post('/guest/:qrToken/order', async (req, res) => {
     }
 
     const totalAmount = priced.reduce((sum, i) => sum + i.price * i.quantity, 0);
-    const { data: order, error: orderError } = await supabase.from('food_orders').insert({
+    const isResto = room.kind === 'restaurant';
+    const insert = {
       hotel_id: room.hotel_id, room_id: room.id, room_number: room.number, items: priced, total_amount: totalAmount, guest_note: String(guestNote).slice(0, 500),
-    }).select().single();
+    };
+    if (isResto) {
+      // Restaurant table QR: the order carries the restaurant's name, the table
+      // and this phone's id (My Orders / Cancel: one table serves many parties).
+      insert.order_type = 'restaurant';
+      insert.outlet_name = room.outlet_name || null;
+      insert.table_no = room.table_no || null;
+      insert.guest_device = guestDevice(req.body.device);
+    }
+    const { data: order, error: orderError } = await supabase.from('food_orders').insert(insert).select().single();
     if (orderError) throw orderError;
     // Push to the hotel's Android devices AFTER the insert succeeds. Awaited but
     // error-safe by contract (never throws) — so a push problem can't fail the
     // order. Awaiting matters on Vercel: a fire-and-forget promise can be killed
     // when the lambda returns.
-    await sendPushToHotel(room.hotel_id, {
+    await sendPushToHotel(room.hotel_id, isResto ? {
+      title: `StayXPulse — New Resto Order · Table ${room.table_no || '?'}`,
+      body: `${room.outlet_name || 'Restaurant'} · Table ${room.table_no || '?'} — ₹${totalAmount}`,
+      data: { type: 'food_order', id: order.id, route: '/hotel/food-orders' },
+    } : {
       title: 'StayXPulse — New Food Order',
       body: `Room ${room.number} — ₹${totalAmount}`,
       data: { type: 'food_order', id: order.id, route: '/hotel/food-orders' },
@@ -1216,6 +1333,7 @@ router.post('/guest/:qrToken/service', async (req, res) => {
   try {
     const { data: room, error } = await supabase.from('rooms').select('*').eq('qr_token', req.params.qrToken).eq('is_active', true).single();
     if (error || !room) return res.status(404).json({ success: false, message: 'Invalid QR' });
+    if (room.kind === 'restaurant') return res.status(400).json({ success: false, message: 'Service requests are for rooms only.' });
 
     // Subscription gate: lapsed hotels can't take new service requests either.
     const { data: subH, error: subErr } = await supabase.from('hotels')
@@ -1265,6 +1383,16 @@ router.get('/guest/:qrToken/orders', async (req, res) => {
     // comparison picks the more recent one correctly.
     const dayCut = dailyResetCutoffIso();
     const cutoff = room.guest_cleared_at && room.guest_cleared_at > dayCut ? room.guest_cleared_at : dayCut;
+    // Restaurant QR: every table shares the QR, so a phone sees only the orders it placed itself.
+    if (room.kind === 'restaurant') {
+      const device = guestDevice(req.query.device);
+      const { data: mine } = device
+        ? await supabase.from('food_orders').select('*').eq('room_id', room.id).eq('guest_device', device).gte('created_at', cutoff).order('created_at', { ascending: false }).limit(20)
+        : { data: [] };
+      res.set('Cache-Control', 'no-store');
+      const shapedR = (mine || []).map(o => ({ ...o, guest_device: undefined, order_number: orderShortCode(o.id), can_cancel: (o.status || 'pending') === 'pending' }));
+      return res.json({ success: true, data: { orders: shapedR, requests: [] } });
+    }
     const [{ data: orders }, { data: requests }] = await Promise.all([
       supabase.from('food_orders').select('*').eq('room_id', room.id).gte('created_at', cutoff).order('created_at', { ascending: false }).limit(20),
       supabase.from('service_requests').select('*').eq('room_id', room.id).gte('created_at', cutoff).order('created_at', { ascending: false }).limit(20),
@@ -1287,14 +1415,22 @@ router.get('/guest/:qrToken/orders', async (req, res) => {
 // win: exactly one of them changes the row.
 router.post('/guest/:qrToken/orders/:orderId/cancel', async (req, res) => {
   try {
-    const { data: room, error } = await supabase.from('rooms').select('id, hotel_id, number, guest_cleared_at').eq('qr_token', req.params.qrToken).eq('is_active', true).single();
+    const { data: room, error } = await supabase.from('rooms').select('id, hotel_id, number, guest_cleared_at, kind, outlet_name, table_no').eq('qr_token', req.params.qrToken).eq('is_active', true).single();
     if (error || !room) return res.status(404).json({ success: false, message: 'Invalid QR' });
     if (!/^[0-9a-f-]{36}$/i.test(req.params.orderId)) return res.status(404).json({ success: false, message: 'Order not found.' });
     // the same orders the guest can see on this room's page (since the noon reset / last "clear guest view")
     const dayCut = dailyResetCutoffIso();
     const cutoff = room.guest_cleared_at && room.guest_cleared_at > dayCut ? room.guest_cleared_at : dayCut;
-    const { data: o, error: oErr } = await supabase.from('food_orders').select('id, status, total_amount, created_at')
-      .eq('id', req.params.orderId).eq('room_id', room.id).gte('created_at', cutoff).maybeSingle();
+    let oq = supabase.from('food_orders').select('id, status, total_amount, created_at, table_no')
+      .eq('id', req.params.orderId).eq('room_id', room.id).gte('created_at', cutoff);
+    // Restaurant QR: only the phone that placed the order may cancel it
+    const isResto = room.kind === 'restaurant';
+    if (isResto) {
+      const device = guestDevice(req.body?.device || req.query.device);
+      if (!device) return res.status(404).json({ success: false, message: 'Order not found.' });
+      oq = oq.eq('guest_device', device);
+    }
+    const { data: o, error: oErr } = await oq.maybeSingle();
     if (oErr) throw oErr;
     if (!o) return res.status(404).json({ success: false, message: 'Order not found.' });
     const refuse = (status) => res.status(409).json({ success: false, code: 'CANNOT_CANCEL', status,
@@ -1313,8 +1449,10 @@ router.post('/guest/:qrToken/orders/:orderId/cancel', async (req, res) => {
       return refuse((now && now.status) || 'preparing');
     }
     await sendPushToHotel(room.hotel_id, {
-      title: 'StayXPulse — Order Cancelled by Guest',
-      body: `Room ${room.number} cancelled ${orderShortCode(o.id)} (₹${o.total_amount})`,
+      title: isResto ? 'StayXPulse — Resto Order Cancelled by Guest' : 'StayXPulse — Order Cancelled by Guest',
+      body: isResto
+        ? `${room.outlet_name || 'Restaurant'} · Table ${o.table_no || room.table_no || '?'} cancelled ${orderShortCode(o.id)} (₹${o.total_amount})`
+        : `Room ${room.number} cancelled ${orderShortCode(o.id)} (₹${o.total_amount})`,
       data: { type: 'food_order', id: o.id, route: '/hotel/food-orders' },
     });
     res.json({ success: true, data: { id: o.id, status: 'cancelled' }, message: 'Order cancelled.' });

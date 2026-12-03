@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import toast from 'react-hot-toast';
 import api from '../../utils/api';
+import { orderPlace, orderPlaceBadge, isRestoOrder } from '../../utils/orderPlace';
 import { PageHeader, Badge, Card, Table, FilterBar, TableSkeleton } from '../../components/shared/UI';
 
 const fmtTime = d => d ? new Date(d).toLocaleTimeString('en-IN',{hour:'2-digit',minute:'2-digit'}) : '—';
@@ -213,10 +214,10 @@ export const FoodOrders = () => {
       const rows = r.data.data || [];
       if (!rows.length) { toast.error('No orders to export for these filters.'); return; }
       const esc = v => { const s = String(v ?? ''); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
-      const header = ['Order Ref','Room','Items','Amount (INR)','Status','Date','Time','Guest Note'];
+      const header = ['Order Ref','Room / Resto','Items','Amount (INR)','Status','Date','Time','Guest Note'];
       const lines = rows.map(o => [
         o.id,
-        o.room_number,
+        isRestoOrder(o) ? orderPlace(o) : o.room_number,
         (o.items || []).map(i => `${i.name} x${i.quantity}`).join('; '),
         o.total_amount,
         o.status,
@@ -241,7 +242,9 @@ export const FoodOrders = () => {
 
   const columns = [
     { label:'Order Ref', render: r => <code style={{fontFamily:'var(--font-mono)',fontSize:11,background:'var(--gray-100)',padding:'2px 6px',borderRadius:4,cursor:'pointer'}} onClick={()=>setExpanded(expanded===r.id?null:r.id)}>{r.id} {expanded===r.id?'▲':'▼'}</code> },
-    { label:'Room',    sort: r => r.room_number, render: r => <strong>Room {r.room_number}</strong> },
+    { label:'Room / Resto', sort: r => orderPlace(r), render: r => isRestoOrder(r)
+        ? <strong style={{color:'#B45309'}} title="Restaurant QR order">🍴 {orderPlace(r)}</strong>
+        : <strong>Room {r.room_number}</strong> },
     { label:'Items',   render: r => (
       <div>
         <div style={{fontSize:13}}>{r.items?.slice(0,2).map(i=>`${i.name} ×${i.quantity}`).join(', ')}{r.items?.length>2?` +${r.items.length-2} more`:''}</div>
@@ -302,7 +305,7 @@ export const FoodOrders = () => {
                 <div key={r.id} className="sxp-pcard">
                   <div className="sxp-prail" style={{background:railColor(r.status)}} />
                   <div className="sxp-ptop">
-                    <div className="sxp-pav"><span className="rn">{r.room_number}</span><span className="rl">Room</span></div>
+                    <div className="sxp-pav" style={isRestoOrder(r)?{background:'#FEF3C7',color:'#B45309'}:undefined}><span className="rn">{orderPlaceBadge(r).big}</span><span className="rl">{orderPlaceBadge(r).small}</span></div>
                     <div className="sxp-pmid" onClick={()=>setExpanded(expanded===r.id?null:r.id)}>
                       <div className="sxp-preq" style={{fontWeight:600,fontSize:13.5}}>🍽 {r.items?.slice(0,2).map(i=>`${i.name} ×${i.quantity}`).join(', ')}{r.items?.length>2?` +${r.items.length-2}`:''} <span style={{color:'var(--gray-400)'}}>{expanded===r.id?'▲':'▼'}</span></div>
                       <div className="sxp-ptime">{fmtDate(r.created_at)} · {fmtTime(r.created_at)}</div>

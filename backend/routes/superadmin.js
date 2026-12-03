@@ -729,7 +729,7 @@ router.get('/hotels/:id/details', SA, async (req, res) => {
         : Promise.resolve({ data: null }),
       supabase.from('users').select('name, email, last_login, created_at').eq('hotel_id', hotel.id).eq('role', 'hoteladmin').maybeSingle(),
       supabase.from('payments').select('*, plans(name)').eq('hotel_id', hotel.id).order('paid_at', { ascending: false }),
-      supabase.from('rooms').select('*', { count: 'exact', head: true }).eq('hotel_id', hotel.id),
+      supabase.from('rooms').select('*', { count: 'exact', head: true }).eq('hotel_id', hotel.id).eq('kind', 'room'),
       supabase.from('food_orders').select('*', { count: 'exact', head: true }).eq('hotel_id', hotel.id),
       supabase.from('service_requests').select('*', { count: 'exact', head: true }).eq('hotel_id', hotel.id),
     ]);
@@ -828,7 +828,7 @@ router.get('/logs', SA, async (req, res) => {
       supabase.from('payment_orders').select('id, amount, status, txnid, initiated_at, paid_at, created_at, hotels(hotel_name), plans(name)').order('created_at', { ascending: false }).limit(CAP),
       supabase.from('food_orders').select('id, room_number, items, total_amount, status, created_at, hotels(hotel_name)').order('created_at', { ascending: false }).limit(CAP),
       supabase.from('service_requests').select('id, room_number, type, status, scheduled_for, created_at, hotels(hotel_name)').order('created_at', { ascending: false }).limit(CAP),
-      supabase.from('rooms').select('id, number, type, created_at, hotels(hotel_name)').order('created_at', { ascending: false }).limit(CAP),
+      supabase.from('rooms').select('id, number, type, created_at, hotels(hotel_name)').eq('kind', 'room').order('created_at', { ascending: false }).limit(CAP),
       supabase.from('users').select('name, email, role, last_login, hotels(hotel_name)').not('last_login', 'is', null).order('last_login', { ascending: false }).limit(CAP),
       supabase.from('app_versions').select('version, notes, released_at').order('released_at', { ascending: false }).limit(50),
     ]);

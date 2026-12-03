@@ -1,5 +1,6 @@
 import React from 'react';
 import { useNavigate } from 'react-router-dom';
+import { orderPlace, isRestoOrder } from '../../utils/orderPlace';
 import { useAuth } from '../../context/AuthContext';
 import { useFetch } from '../../utils/hooks';
 import { StatCard, Card, CardHeader, Badge, PageSkeleton, Table } from '../../components/shared/UI';
@@ -89,7 +90,7 @@ const HotelDashboard = () => {
           <Table
             columns={[
               { label:'Ref',    render: r => <code style={{fontFamily:'var(--font-mono)',fontSize:11,background:'var(--gray-100)',padding:'2px 6px',borderRadius:4}}>{r.id}</code> },
-              { label:'Room',   render: r => <strong>Room {r.room_number}</strong> },
+              { label:'Room',   render: r => <strong style={isRestoOrder(r)?{color:'#B45309'}:undefined}>{isRestoOrder(r) ? `🍴 ${orderPlace(r)}` : `Room ${r.room_number}`}</strong> },
               { label:'Amount', render: r => <strong style={{color:'var(--success)'}}>{fmtCur(r.total_amount)}</strong> },
               { label:'Time',   render: r => fmtTime(r.created_at) },
               { label:'Status', render: r => <Badge status={r.status} /> },
