@@ -7,6 +7,11 @@ const { logoUpload, uploadHotelLogo } = require('../utils/logoUpload');
 const { isValidGstin } = require('../utils/gst');
 const supabase = require('../utils/supabase');
 
+// Free-trial length for NEW signups (owner 2026-12-03: 7 days, was 14). Existing
+// hotels keep the trial_end_date stored on their row at signup; nothing here
+// recomputes it.
+const TRIAL_DAYS = 7;
+
 // POST /api/auth/login
 router.post('/login', async (req, res) => {
   try {
@@ -106,7 +111,7 @@ router.post('/register', optionalLogo, async (req, res) => {
     const password = generatePassword();
     const hashedPassword = await bcrypt.hash(password, 12);
     const trialEndDate = new Date();
-    if (!isBuy) trialEndDate.setDate(trialEndDate.getDate() + 14);   // 14-day trial (skipped for direct-buy)
+    if (!isBuy) trialEndDate.setDate(trialEndDate.getDate() + TRIAL_DAYS);   // free trial (skipped for direct-buy)
 
     // The logo used to be parsed and then silently dropped — logo_url was never
     // written, so every hotel's logo was NULL while the signup form said
@@ -153,7 +158,7 @@ router.post('/register', optionalLogo, async (req, res) => {
       await sge.enqueue('lead_created', `hotel-${hotel.id}`, { ...party, ...attr, ...optIn });
       if (!isBuy) {
         await sge.enqueue('trial_started', `hotel-${hotel.id}`, {
-          ...party, ...attr, ...optIn, trial_days: 14, trial_ends_at: hotel.trial_end_date,
+          ...party, ...attr, ...optIn, trial_days: TRIAL_DAYS, trial_ends_at: hotel.trial_end_date,
         });
       }
     } catch (_) { /* never block signup */ }

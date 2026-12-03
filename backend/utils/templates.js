@@ -171,7 +171,7 @@ const EDITABLE = {
     label: 'Welcome Email',
     subject: '🎉 Welcome to StayXPulse — Your Login Credentials',
     heading: 'Welcome to StayXPulse',
-    intro:   '{{hotelName}}, your account is ready. Begin with a 14-day complimentary trial — no card required.',
+    intro:   '{{hotelName}}, your account is ready. Begin with a 7-day complimentary trial — no card required.',
     notice:  'For your security, please change your password after your first sign-in. Your trial ends on {{trialEndDate}}.',
     placeholders: ['hotelName', 'userId', 'email', 'trialEndDate'],
   },
