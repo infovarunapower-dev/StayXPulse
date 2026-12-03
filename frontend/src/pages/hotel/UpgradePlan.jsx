@@ -4,7 +4,11 @@ import toast from 'react-hot-toast';
 import api from '../../utils/api';
 import { useAuth } from '../../context/AuthContext';
 import { Spinner } from '../../components/shared/UI';
+import { useFoundingOffer, FoundingBadges, FoundingBanner, fmtINR } from '../../components/FoundingOffer';
 import './UpgradePlan.css';
+
+// Pseudo plan id for the one-time done-for-you setup checkout (founding offer on only).
+const SETUP_ID = '__setup';
 
 const CYCLES = [
   { key: 'monthly',   label: 'Monthly',   badge: null       },
@@ -108,6 +112,7 @@ const UpgradePlan = () => {
   // Billing-details step shown before hand-off to the gateway.
   const [billingFor, setBillingFor] = useState(null);   // the plan being purchased
   const [billing,    setBilling]    = useState(EMPTY_BILLING);
+  const [offer]                     = useFoundingOffer(); // null unless the founding offer is on
 
   useEffect(() => {
     api.get('/payments/plans')
@@ -134,6 +139,16 @@ const UpgradePlan = () => {
   }, []);   // once on mount: this reads the redirect result, not live state
 
   const hotel = user?.hotel;
+
+  // Founding hotel renewing the same plan yearly while subscribed: show the
+  // locked price (the backend charges it; this is display only). Offer off →
+  // the pricing object is returned untouched.
+  const lockedPricing = (plan, pricing) => {
+    const f = offer?.founding;
+    if (!f || !pricing || cycle !== 'yearly' || String(f.planId) !== String(plan.id)) return pricing;
+    if (hotel?.subscriptionStatus !== 'active' || !(new Date(hotel.planValidTo) > Date.now())) return pricing;
+    return { ...pricing, amount: f.lockedPrice, locked: true };
+  };
 
   // Hosted checkout: we ask the backend for a payment URL and hand the browser
   // over to Easebuzz. There is no client-side secret and no signature handling
@@ -170,9 +185,9 @@ const UpgradePlan = () => {
 
     setPaying(billingFor.id);
     try {
-      const { data } = await api.post('/payments/initiate', {
-        planId: billingFor.id, cycle, termsAccepted: true, billing: b,
-      });
+      const { data } = await api.post('/payments/initiate', billingFor.id === SETUP_ID
+        ? { product: 'setup', termsAccepted: true, billing: b }
+        : { planId: billingFor.id, cycle, termsAccepted: true, billing: b });
       if (!data?.data?.paymentUrl) throw new Error('No payment URL returned');
       // Full navigation, not a new tab: popup blockers and the Android WebView
       // both handle a same-tab redirect reliably.
@@ -214,6 +229,9 @@ const UpgradePlan = () => {
         );
       })()}
 
+      <FoundingBadges offer={offer} />
+      <FoundingBanner offer={offer} />
+
       <div className="upgrade-header">
         <h1>Choose Your Plan</h1>
         <p>Simple, transparent pricing. Instant activation. Cancel anytime.</p>
@@ -242,7 +260,7 @@ const UpgradePlan = () => {
 
       <div className="plans-grid">
         {plans.map(plan => {
-          const pricing = plan.pricing[cycle];
+          const pricing = lockedPricing(plan, plan.pricing[cycle]);
           const isBusy  = paying === plan.id;
           return (
             <div key={plan.id} className={`plan-card ${plan.is_popular?'popular':''}`}>
@@ -253,6 +271,11 @@ const UpgradePlan = () => {
               </div>
               {cycle !== 'monthly' && (
                 <div className="plan-savings">Save {pricing.discount}% vs monthly · {pricing.days} days</div>
+              )}
+              {offer && cycle === 'yearly' && (
+                <div className="plan-savings" style={{ color: '#166534' }}>
+                  {pricing.locked ? '🏅 Your locked founding price · ' : ''}Free setup included (worth {fmtINR(offer.setupPrice)})
+                </div>
               )}
               <div className="plan-rooms">Up to {plan.max_rooms >= 999999 ? 'unlimited' : plan.max_rooms} rooms</div>
               <ul className="plan-features">
@@ -266,6 +289,19 @@ const UpgradePlan = () => {
           );
         })}
       </div>
+
+      {offer && !offer.setupIncluded && !offer.setupStatus && (
+        <div style={{ maxWidth: 560, margin: '8px auto 26px', padding: '16px 18px', border: '1.5px solid var(--border)', borderRadius: 12, background: 'var(--card, #fff)' }}>
+          <div style={{ fontWeight: 800, fontSize: 15.5, color: 'var(--gray-900)' }}>Done-for-you setup · {fmtINR(offer.setupPrice)} one-time (incl. GST)</div>
+          <div style={{ fontSize: 13, color: 'var(--gray-600)', margin: '6px 0 12px' }}>
+            We set up your rooms, QR codes and menu for you. Free with any yearly plan; optional for monthly or quarterly plans.
+          </div>
+          <button className="btn btn-outline" disabled={!!paying || !termsAccepted}
+            onClick={() => openBilling({ id: SETUP_ID, name: 'Done-for-you setup', setupAmount: offer.setupPrice })}>
+            {paying === SETUP_ID ? 'Redirecting…' : `Buy setup ${fmtINR(offer.setupPrice)} →`}
+          </button>
+        </div>
+      )}
 
       <MyPayments />
 
@@ -287,8 +323,8 @@ const UpgradePlan = () => {
       {billingFor && (
         <BillingModal
           plan={billingFor}
-          amount={billingFor.pricing?.[cycle]?.amount}
-          cycle={cycle}
+          amount={billingFor.id === SETUP_ID ? billingFor.setupAmount : lockedPricing(billingFor, billingFor.pricing?.[cycle])?.amount}
+          cycle={billingFor.id === SETUP_ID ? 'one-time' : cycle}
           billing={billing}
           setB={setB}
           onClose={() => !paying && setBillingFor(null)}

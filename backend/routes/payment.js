@@ -8,6 +8,7 @@ const { generateInvoicePDF } = require('../utils/invoice');
 const easebuzz = require('../utils/easebuzz');
 const { activateSubscription, CYCLE_DAYS } = require('../utils/activateSubscription');
 const CLIENT_URL = require('../utils/clientUrl');
+const founding = require('../utils/founding');
 
 const HA = [protect, authorize('hoteladmin')];
 
@@ -48,6 +49,23 @@ router.get('/plans', async (req, res) => {
   }
 });
 
+// ── Founding offer / setup / trial-extension config for the hotel UI ─────────
+// FOUNDING_OFFER_ENABLED off → { enabled:false } with no DB call, and the
+// frontend renders nothing new. On → counter, badge, setup status. It is also
+// the "safe idempotent check" for the one-time trial extension (the
+// room/menu create hooks are the main trigger).
+router.get('/offer', HA, async (req, res) => {
+  try {
+    if (!founding.enabled()) return res.json({ success: true, data: { enabled: false } });
+    const hotelId = req.user.hotel?.id || req.user.hotel;
+    const trial = await founding.maybeExtendTrial(hotelId);
+    const data = await founding.offerFor(hotelId);
+    res.json({ success: true, data: { ...data, trialJustExtended: !!trial.extended } });
+  } catch (err) {
+    res.json({ success: true, data: { enabled: false } });
+  }
+});
+
 // ── INITIATE payment ─────────────────────────────────────────────────────────
 // Creates our own order row, asks Easebuzz for an access_key, and hands the
 // browser a URL to redirect to. The customer pays on Easebuzz's page and is
@@ -58,7 +76,10 @@ router.post('/initiate', HA, async (req, res) => {
   }
   try {
     const { planId, cycle, termsAccepted, billing = {} } = req.body;
-    if (!planId || !cycle || !CYCLE_DAYS[cycle]) {
+    // 'setup' (one-time done-for-you setup) only exists with FOUNDING_OFFER_ENABLED;
+    // flag off → always 'plan', so the checks below are exactly the old ones.
+    const product = founding.productOf(req.body);
+    if (product === 'plan' && (!planId || !cycle || !CYCLE_DAYS[cycle])) {
       return res.status(400).json({ success: false, message: 'planId and cycle (monthly/quarterly/yearly) are required.' });
     }
     // Consent is recorded as checkout evidence on the Order Record, so it must
@@ -100,12 +121,35 @@ router.post('/initiate', HA, async (req, res) => {
     const { data: hotel, error: hErr } = await supabase.from('hotels').select('*').eq('id', hotelId).single();
     if (hErr || !hotel) return res.status(404).json({ success: false, message: 'Hotel not found.' });
 
-    const { data: plan, error: pErr } = await supabase.from('plans').select('*').eq('id', planId).eq('is_active', true).single();
-    if (pErr || !plan) return res.status(404).json({ success: false, message: 'Plan not found.' });
+    let plan, amount, orderCycle = cycle, extras = {};
+    if (product === 'setup') {
+      // One-time ₹1,999 (GST-inclusive, like plan prices). Same SXP txnid
+      // prefix, so the webhook dispatcher routes it like any SXP payment; the
+      // order row's `product` marker tells activation what was bought.
+      const setupRow = await founding.setupForHotel(hotel.id);
+      if (!setupRow) return res.status(503).json({ success: false, message: 'Setup purchase is not available yet. Please contact support.' });
+      if (!founding.canBuySetup(setupRow)) {
+        return res.status(409).json({ success: false, message: 'Setup is already included or requested for your hotel.' });
+      }
+      const pid = await founding.setupPlanId(hotel);
+      if (!pid) return res.status(503).json({ success: false, message: 'Setup purchase is not available yet. Please contact support.' });
+      plan = { id: pid, name: 'Done-for-you setup' };
+      amount = founding.SETUP_PRICE;
+      orderCycle = 'monthly';          // payment_orders.cycle is NOT NULL + CHECKed; ignored for setup
+      extras = { product: 'setup', founding_eligible: false };
+    } else {
+      const { data: planRow, error: pErr } = await supabase.from('plans').select('*').eq('id', planId).eq('is_active', true).single();
+      if (pErr || !planRow) return res.status(404).json({ success: false, message: 'Plan not found.' });
+      plan = planRow;
 
-    const amount = amountFor(plan.price, cycle);
-    if (!Number.isFinite(amount) || amount < 1) {
-      return res.status(400).json({ success: false, message: 'This plan has no price set. Please contact support.' });
+      amount = amountFor(plan.price, cycle);
+      if (!Number.isFinite(amount) || amount < 1) {
+        return res.status(400).json({ success: false, message: 'This plan has no price set. Please contact support.' });
+      }
+      // Founding hotels renewing the same plan yearly while still subscribed pay
+      // their locked price (flag off → unchanged amount, no DB call).
+      amount = await founding.yearlyAmountFor({ hotel, planId: plan.id, cycle, normalAmount: amount });
+      extras = founding.planOrderExtras(cycle);   // flag off → {}
     }
     // Easebuzz rejects a txnid it has seen before, so make it unique per attempt
     // rather than per order — a customer who abandons checkout must be able to
@@ -120,7 +164,7 @@ router.post('/initiate', HA, async (req, res) => {
     const POLICY_VERSION = process.env.POLICY_VERSION || nowIso.slice(0, 10);
 
     const baseOrder = {
-      hotel_id: hotel.id, plan_id: plan.id, cycle,
+      hotel_id: hotel.id, plan_id: plan.id, cycle: orderCycle,
       amount, txnid, gateway: 'easebuzz', status: 'created',
       customer_ip: customerIp, user_agent: userAgent,
       terms_accepted: true, terms_accepted_at: nowIso, policy_version: POLICY_VERSION,
@@ -137,10 +181,17 @@ router.post('/initiate', HA, async (req, res) => {
     // Store billing on the order. If migration 014 hasn't been run yet the
     // billing_* columns won't exist — rather than break checkout, fall back to
     // the base order (billing still reaches the gateway either way).
-    let { error: oErr } = await supabase.from('payment_orders').insert({ ...baseOrder, ...billingCols });
+    let { error: oErr } = await supabase.from('payment_orders').insert({ ...baseOrder, ...extras, ...billingCols });
+    // Founding columns (migration 030) missing: a setup order cannot be taken
+    // without its marker; a plan order is stored exactly as before.
+    if (oErr && Object.keys(extras).length && founding.missingSchema(oErr)) {
+      if (product === 'setup') return res.status(503).json({ success: false, message: 'Setup purchase is not available yet. Please contact support.' });
+      console.warn('payment_orders founding columns missing — run migration 030. Storing the order without them.');
+      ({ error: oErr } = await supabase.from('payment_orders').insert({ ...baseOrder, ...billingCols }));
+    }
     if (oErr && /column|schema cache|billing_/i.test(oErr.message || '')) {
       console.warn('payment_orders billing columns missing — run migration 014. Storing base order only.');
-      ({ error: oErr } = await supabase.from('payment_orders').insert(baseOrder));
+      ({ error: oErr } = await supabase.from('payment_orders').insert(product === 'setup' ? { ...baseOrder, ...extras } : baseOrder));
     }
     if (oErr) throw oErr;
 
@@ -159,7 +210,7 @@ router.post('/initiate', HA, async (req, res) => {
     const { paymentUrl } = await easebuzz.initiatePayment({
       txnid,
       amount,
-      productinfo: clean(`StayXPulse ${plan.name} ${cycle}`, 100) || 'StayXPulse Subscription',
+      productinfo: (product === 'setup' ? 'StayXPulse Done for you setup' : clean(`StayXPulse ${plan.name} ${cycle}`, 100)) || 'StayXPulse Subscription',
       firstname: clean(bill.name, 60) || clean(hotel.hotel_name, 60) || 'Hotel',
       email: bill.email,
       phone: billPhone,
@@ -171,7 +222,9 @@ router.post('/initiate', HA, async (req, res) => {
       // the callback back to our order.
     });
 
-    res.json({ success: true, data: { paymentUrl, txnid, amount, planName: plan.name, cycle } });
+    res.json({ success: true, data: product === 'setup'
+      ? { paymentUrl, txnid, amount, planName: plan.name, product }
+      : { paymentUrl, txnid, amount, planName: plan.name, cycle } });
   } catch (err) {
     console.error('Easebuzz initiate error:', err.message);
     res.status(500).json({ success: false, message: err.message });
@@ -350,6 +403,8 @@ router.get('/invoice/:paymentId', HA, async (req, res) => {
       hotel: { hotelName: hotel.hotel_name, email: hotel.email, address: hotel.address, gstNumber: hotel.gst_number },
       plan, cycle, amount: payment.amount,
       validFrom: payment.valid_from, validTo: payment.valid_to, paymentId: payment.payment_id,
+      // payments.product only exists after migration 030; undefined → plan line as before
+      item: payment.product === 'setup' ? founding.SETUP_ITEM : undefined,
     });
 
     res.set({

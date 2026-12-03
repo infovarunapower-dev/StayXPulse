@@ -24,6 +24,13 @@ const activateSubscription = async ({ txnid, gatewayPaymentId, gateway = 'easebu
 
   if (orderError || !order) return { ok: false, reason: 'order_not_found' };
 
+  // One-time done-for-you setup (migration 030, FOUNDING_OFFER_ENABLED). It is
+  // never a plan term, so it takes its own path. Orders made before migration
+  // 030 have no `product` field at all, so this never triggers for them.
+  if (order.product === 'setup') {
+    return require('./founding').activateSetupOrder({ order, txnid, gatewayPaymentId, gateway, source });
+  }
+
   const paymentRef = gatewayPaymentId || txnid;
   const hotel = order.hotels;
   const plan  = order.plans;
@@ -102,8 +109,12 @@ const activateSubscription = async ({ txnid, gatewayPaymentId, gateway = 'easebu
   // Error-safe + no-ops until the webhook is configured.
   try {
     const sge = require('./sge');
-    const { count } = await supabase.from('payments')
+    let countQ = supabase.from('payments')
       .select('*', { count: 'exact', head: true }).eq('hotel_id', order.hotel_id);
+    // A paid one-time setup is not an earlier plan purchase (flag on only, so
+    // the query is unchanged when the offer is off).
+    if (require('./founding').enabled()) countQ = countQ.neq('product', 'setup');
+    const { count } = await countQ;
     const isRenewal = (count || 0) > 1;
     await sge.enqueue(isRenewal ? 'renewal' : 'sale_confirmed', `payment-${payment.id}`, {
       ...sge.partyOf(hotel),

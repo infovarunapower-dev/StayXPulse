@@ -4,6 +4,7 @@ import { orderPlace, isRestoOrder } from '../../utils/orderPlace';
 import { useAuth } from '../../context/AuthContext';
 import { useFetch } from '../../utils/hooks';
 import { StatCard, Card, CardHeader, Badge, PageSkeleton, Table } from '../../components/shared/UI';
+import { useFoundingOffer, FoundingBadges } from '../../components/FoundingOffer';
 
 const fmtCur  = n => `₹${Number(n||0).toLocaleString('en-IN')}`;
 const fmtDate = d => d ? new Date(d).toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'numeric'}) : '—';
@@ -50,6 +51,7 @@ const HotelDashboard = () => {
   const { data, loading }  = useFetch('/hotel/analytics');
   const navigate           = useNavigate();
   const hotel              = user?.hotel;
+  const [offer]            = useFoundingOffer();   // null unless the founding offer is on
 
   if (loading) return <PageSkeleton />;
   const s  = data?.data?.stats       || {};
@@ -58,6 +60,7 @@ const HotelDashboard = () => {
   return (
     <div>
       <TrialBanner hotel={hotel} />
+      <FoundingBadges offer={offer} />
 
       {/* Hotel Hero Banner */}
       <div className="dash-hero">

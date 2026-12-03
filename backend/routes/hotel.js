@@ -24,6 +24,13 @@ async function maybeTrialActivated(hotelId, table) {
   } catch (_) { /* never affect the guest order */ }
 }
 
+// One-time 7 → 14 day trial extension once rooms + menu are set up
+// (FOUNDING_OFFER_ENABLED only; returns at once with no DB call when off).
+// Awaited before the response because Vercel may freeze the function after it.
+async function trialExtensionHook(hotelId) {
+  try { await require('../utils/founding').maybeExtendTrial(hotelId); } catch (_) { /* never affect the request */ }
+}
+
 const HA  = [protect, authorize('hoteladmin')];
 const val = (req, res) => {
   const e = validationResult(req);
@@ -270,6 +277,7 @@ router.post('/rooms', [...MW, body('number').trim().notEmpty().withMessage('Room
       ({ data, error } = await supabase.from('rooms').insert(base).select().single());
     }
     if (error) throw error;
+    await trialExtensionHook(req.hotelId);
     res.status(201).json({ success: true, data });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
@@ -514,6 +522,7 @@ router.post('/food', [...MW, body('name').trim().notEmpty(), body('price').isNum
       sort_order: req.body.sortOrder || 0,
     }).select().single();
     if (error) throw error;
+    await trialExtensionHook(req.hotelId);
     res.status(201).json({ success: true, data });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
@@ -688,6 +697,7 @@ router.post('/food/bulk', MW, memUpload.single('file'), async (req, res) => {
 
     const { error } = await supabase.from('food_items').insert(toInsert);
     if (error) throw error;
+    await trialExtensionHook(req.hotelId);
     res.json({ success: true, message: `${toInsert.length} items imported successfully`, count: toInsert.length });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
@@ -715,6 +725,7 @@ router.post('/food/bulk-json', MW, async (req, res) => {
 
     const { error } = await supabase.from('food_items').insert(toInsert);
     if (error) throw error;
+    await trialExtensionHook(req.hotelId);
     res.json({ success: true, message: `${toInsert.length} items added to your menu`, count: toInsert.length });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });

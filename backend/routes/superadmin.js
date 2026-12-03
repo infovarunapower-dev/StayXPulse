@@ -183,8 +183,13 @@ router.get('/hotels', SA, async (req, res) => {
     const { data: hotels, error, count } = await query;
     if (error) throw error;
 
+    // Founding offer (FOUNDING_OFFER_ENABLED): setup status / founding slot per
+    // hotel for Priya. Flag off → no extra query and no extra fields.
+    const founding = require('../utils/founding');
+    const slots = await founding.liveSlotsByHotel((hotels || []).map(h => h.id));
+
     res.json({
-      success: true, data: (hotels || []).map(mapHotel), total: count,
+      success: true, data: (hotels || []).map(h => ({ ...mapHotel(h), ...founding.adminFields(h, slots) })), total: count,
       page: Number(page), pages: Math.ceil(count / limit),
     });
   } catch (err) {

@@ -221,7 +221,18 @@ const HotelList = () => {
         ? `Trial (${Math.max(0, Math.ceil((new Date(r.trial_end_date) - Date.now()) / 86400000)) || 0}d left)`
         : r.subscription_status
     } /> },
-    { label:'Plan',   render: r => (r.currentPlan || r.plans) ? <Badge status="active" label={(r.currentPlan || r.plans).name} /> : <span style={{ color:'var(--gray-300)' }}>—</span> },
+    { label:'Plan',   render: r => {
+      const plan = (r.currentPlan || r.plans) ? <Badge status="active" label={(r.currentPlan || r.plans).name} /> : <span style={{ color:'var(--gray-300)' }}>—</span>;
+      // Founding offer fields only exist when the backend flag is on.
+      if (r.foundingSlot == null && !r.setupStatus) return plan;
+      return (
+        <div>
+          {plan}
+          {r.foundingSlot != null && <div style={{ fontSize:11, color:'var(--brand, #0f766e)', fontWeight:700, marginTop:3 }}>Founding #{r.foundingSlot}</div>}
+          {r.setupStatus && <div style={{ fontSize:11, color:'var(--gray-500)', marginTop:2 }}>Setup {r.setupStatus.replace('_', ' ')}{r.setupIncluded ? ' (free)' : ' (paid)'}</div>}
+        </div>
+      );
+    } },
     { label:'Registered', sort: r => new Date(r.created_at).getTime(), render: r => new Date(r.created_at).toLocaleDateString('en-IN') },
     { label:'Actions', render: r => (
       <div style={{ display:'flex', gap:6, flexWrap:'wrap' }}>

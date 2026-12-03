@@ -14,7 +14,10 @@ const drawLogo = (doc, x, y, width) => {
   try { doc.image(LOGO_PATH, x, y, { width }); } catch (e) { /* non-fatal */ }
 };
 
-const generateInvoicePDF = ({ invoice, hotel, plan, cycle, amount, validFrom, validTo, paymentId }) => {
+// `item` (optional) overrides the line-item text for a non-plan product, e.g.
+// the one-time done-for-you setup: { title, subtitle }. Omitted → the plan
+// subscription line exactly as before.
+const generateInvoicePDF = ({ invoice, hotel, plan, cycle, amount, validFrom, validTo, paymentId, item }) => {
   return new Promise((resolve, reject) => {
     try {
       const doc    = new PDFDocument({ size: 'A4', margin: 50 });
@@ -86,9 +89,9 @@ const generateInvoicePDF = ({ invoice, hotel, plan, cycle, amount, validFrom, va
 
       const rowY = tY + 24;
       doc.fillColor(INK).font('Helvetica').fontSize(9.5)
-         .text(`StayXPulse - ${plan.name} Plan Subscription`, cxDesc, rowY + 9, { width: 240 });
+         .text(item?.title || `StayXPulse - ${plan.name} Plan Subscription`, cxDesc, rowY + 9, { width: 240 });
       doc.fillColor(FAINT).font('Helvetica').fontSize(7.5)
-         .text(`${cyc.charAt(0).toUpperCase() + cyc.slice(1)} subscription  ·  ${fmtD(validFrom)} to ${fmtD(validTo)}`, cxDesc, rowY + 22, { width: 240 });
+         .text(item?.subtitle || `${cyc.charAt(0).toUpperCase() + cyc.slice(1)} subscription  ·  ${fmtD(validFrom)} to ${fmtD(validTo)}`, cxDesc, rowY + 22, { width: 240 });
       doc.fillColor(INK).font('Helvetica').fontSize(9.5);
       doc.text(SELLER.sac, cxSac, rowY + 9);
       doc.text('1', cxQty, rowY + 9);
@@ -162,7 +165,9 @@ const generateOrderRecordPDF = ({ payment, hotel = {}, plan = {}, order = null, 
 
       const g = computeGst(payment.amount, hotel.gst_number);
       const days  = (payment.valid_from && payment.valid_to) ? Math.round((new Date(payment.valid_to) - new Date(payment.valid_from)) / 86400000) : 30;
-      const cycle = days >= 365 ? 'yearly' : days >= 90 ? 'quarterly' : 'monthly';
+      // Done-for-you setup (migration 030) is a one-time item, not a plan term.
+      const cycle = payment.product === 'setup' ? 'one-time setup'
+        : days >= 365 ? 'yearly' : days >= 90 ? 'quarterly' : 'monthly';
       const txnid = order?.txnid || payment.txnid || payment.payment_id || payment.id;
       const easepayid = order?.gateway_payment_id || payment.payment_id;
       const paidAt = order?.paid_at || payment.paid_at;
