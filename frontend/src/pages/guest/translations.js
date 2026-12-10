@@ -97,6 +97,8 @@ const en = {
   cancelling: 'Cancelling…',
   cancelDone: 'Order cancelled.',
   cannotCancel: 'This order cannot be cancelled now: it has already gone to the kitchen.',
+  roomNotOccupied: 'Please contact reception to place an order.',
+  roomNotOccupiedService: 'Please contact reception for room service requests.',
   inKitchenNote: 'In the kitchen. It can no longer be cancelled.',
   cancelHint: 'You can cancel until the kitchen starts on it.',
   status: {
@@ -208,6 +210,8 @@ const ru = {
   cancelling: 'Отменяем…',
   cancelDone: 'Заказ отменён.',
   cannotCancel: 'Этот заказ уже нельзя отменить: он передан на кухню.',
+  roomNotOccupied: 'Пожалуйста, обратитесь на ресепшен, чтобы сделать заказ.',
+  roomNotOccupiedService: 'Пожалуйста, обратитесь на ресепшен, чтобы оставить запрос на обслуживание.',
   inKitchenNote: 'Готовится на кухне. Отменить уже нельзя.',
   cancelHint: 'Отменить можно, пока кухня не начала готовить.',
   status: {

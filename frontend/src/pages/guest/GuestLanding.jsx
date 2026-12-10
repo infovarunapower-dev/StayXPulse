@@ -99,6 +99,9 @@ const GuestLanding = () => {
   const [services, setServices] = useState(SERVICE_OPTIONS); // hotel's own list; falls back to defaults
   const [kitchen, setKitchen] = useState({ enabled:false, isOpen:true, slots:[], open:'', close:'' });
   const [active, setActive] = useState(true);   // hotel subscription live? false ⇒ ordering paused
+  // Occupancy check (only sent when the hotel switched it on): allowed:false ⇒
+  // this room is not checked in, so ordering/requests go through reception.
+  const [ordering, setOrdering] = useState(null);
 
   const [wakeOpen, setWakeOpen] = useState(false);
   const [wakeTime, setWakeTime] = useState('07:00');
@@ -138,6 +141,7 @@ const GuestLanding = () => {
         if (r.data.data.room?.kind === 'restaurant') setTab(tb => (tb === 'service' ? 'menu' : tb));
         setPage('app');
         setActive(r.data.data.active !== false);
+        setOrdering(r.data.data.ordering || null);
 
         if (Array.isArray(r.data.data.serviceOptions) && r.data.data.serviceOptions.length) setServices(r.data.data.serviceOptions);
         if (r.data.data.kitchen) setKitchen(r.data.data.kitchen);
@@ -145,6 +149,23 @@ const GuestLanding = () => {
       .catch(() => setPage(p => p === 'app' ? 'app' : 'error'))
       .finally(() => { if (reqLang === langRef.current) setMenuLoading(false); });
   }, [qrToken, lang]);
+
+  // While the room is shown as "contact reception", look again every 2 minutes
+  // and when the page comes back to the front (the desk may have just checked
+  // the guest in). Only runs for a blocked room.
+  const roomBlocked = !!(ordering && ordering.allowed === false && room?.kind !== 'restaurant');
+  useEffect(() => {
+    if (!roomBlocked) return undefined;
+    const recheck = () => {
+      if (document.visibilityState === 'hidden') return;
+      axios.get(`${BASE}/hotel/guest/${qrToken}`, { params: { lang: langRef.current } })
+        .then(r => setOrdering(r.data.data.ordering || null))
+        .catch(() => {});
+    };
+    const id = setInterval(recheck, 120000);
+    document.addEventListener('visibilitychange', recheck);
+    return () => { clearInterval(id); document.removeEventListener('visibilitychange', recheck); };
+  }, [roomBlocked, qrToken]);
 
   // Guest cancel: allowed only while the order is still "pending" (the server checks
   // again and refuses once the kitchen has it). cancelAsk = order id awaiting "Yes".
@@ -180,7 +201,7 @@ const GuestLanding = () => {
   }, [tab]);
 
   // Cart helpers
-  const kitchenClosed = kitchen.enabled && !kitchen.isOpen;
+  const kitchenClosed = (kitchen.enabled && !kitchen.isOpen) || roomBlocked;
   const fmt12g = (hhmm) => {
     if (!hhmm) return '';
     const [h, m] = hhmm.split(':').map(Number);
@@ -207,15 +228,16 @@ const GuestLanding = () => {
     const resto = room?.kind === 'restaurant';
     setPlace(true);
     try {
-      await axios.post(`${BASE}/hotel/guest/${qrToken}/order`, resto
-        ? { items:cart, guestNote, device }
-        : { items:cart, guestNote });
+      // device: this phone's random id (restaurant: My Orders / Cancel; room: stored for the hotel's records only)
+      await axios.post(`${BASE}/hotel/guest/${qrToken}/order`, { items:cart, guestNote, device });
       setCart([]); setNote(''); setShowCart(false);
       setSuccess(t.orderPlaced);
       setTimeout(()=>setSuccess(''), 5000);
       setTab('orders'); loadOrders();
     } catch(err) {
-      const msg = err.response?.data?.message || err.message || t.orderFailed;
+      const d = err.response?.data || {};
+      if (d.code === 'ROOM_NOT_OCCUPIED') setOrdering({ allowed:false, reason:'not_occupied' });
+      const msg = d.code === 'ROOM_NOT_OCCUPIED' ? t.roomNotOccupied : (d.message || err.message || t.orderFailed);
       console.error('Order error:', msg, err);
       setSuccess(`❌ ${msg}`);
       setTimeout(()=>setSuccess(''), 4000);
@@ -228,12 +250,14 @@ const GuestLanding = () => {
       // `type` (and the note for scheduled requests) stays English — the hotel
       // admin dashboard reads it.
       await axios.post(`${BASE}/hotel/guest/${qrToken}/service`, {
-        type, note: opts.note, scheduledFor: opts.scheduledFor,
+        type, note: opts.note, scheduledFor: opts.scheduledFor, device,
       });
       setSuccess(t.requestSent(t.services[type] || type));
       setTimeout(()=>setSuccess(''),5000);
     } catch(err) {
-      const msg = err.response?.data?.message || err.message || t.requestFailed;
+      const d = err.response?.data || {};
+      if (d.code === 'ROOM_NOT_OCCUPIED') setOrdering({ allowed:false, reason:'not_occupied' });
+      const msg = d.code === 'ROOM_NOT_OCCUPIED' ? t.roomNotOccupiedService : (d.message || err.message || t.requestFailed);
       console.error('Service request error:', msg, err);
       setSuccess(`❌ ${msg}`);
       setTimeout(()=>setSuccess(''),4000);
@@ -396,10 +420,15 @@ const GuestLanding = () => {
         {tab==='service' && room.kind !== 'restaurant' && (
           <div>
             <div className="gl-section-title">{t.helpTitle}</div>
+            {roomBlocked && (
+              <div style={{background:'#FEF2F2',border:'1px solid #FECACA',borderRadius:12,padding:'14px 16px',marginBottom:14,textAlign:'center'}}>
+                <div style={{fontSize:15,fontWeight:800,color:'#B91C1C'}}>🛎 {t.roomNotOccupiedService}</div>
+              </div>
+            )}
             <div className="gl-service-grid">
               {services.map(s => (
-                <button key={s.label} className="gl-service-btn"
-                  onClick={()=> s.label==='Wake-up Call' ? setWakeOpen(true) : s.label==='Cab Request' ? openCab() : placeService(s.label)}>
+                <button key={s.label} className="gl-service-btn" disabled={roomBlocked} style={roomBlocked ? {opacity:0.4,cursor:'not-allowed'} : undefined}
+                  onClick={()=> roomBlocked ? null : s.label==='Wake-up Call' ? setWakeOpen(true) : s.label==='Cab Request' ? openCab() : placeService(s.label)}>
                   <span className="gl-service-icon">{s.icon}</span>
                   <span className="gl-service-label">{t.services[s.label] || s.label}</span>
                 </button>
@@ -425,7 +454,12 @@ const GuestLanding = () => {
 
           return (
           <div>
-            {kitchenClosed && (
+            {roomBlocked && (
+              <div style={{background:'#FEF2F2',border:'1px solid #FECACA',borderRadius:12,padding:'14px 16px',marginBottom:14,textAlign:'center'}}>
+                <div style={{fontSize:15,fontWeight:800,color:'#B91C1C'}}>🛎 {t.roomNotOccupied}</div>
+              </div>
+            )}
+            {kitchenClosed && !roomBlocked && (
               <div style={{background:'#FEF2F2',border:'1px solid #FECACA',borderRadius:12,padding:'14px 16px',marginBottom:14,textAlign:'center'}}>
                 <div style={{fontSize:15,fontWeight:800,color:'#B91C1C',marginBottom:2}}>🌙 {t.notServing}</div>
                 <div style={{fontSize:13,color:'#7F1D1D'}}>

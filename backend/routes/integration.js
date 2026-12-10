@@ -14,6 +14,11 @@
 //        as available:false (never deleted: old orders still point at it).
 //    GET /api/integration/connection                       (Bearer token)
 //        → hotel name, key mode, room list, menu count (HMX "Test connection")
+//    POST /api/integration/occupancy                       (Bearer token, LIVE key)
+//        body { rooms: ["102","103",…], generated_at } — the rooms that are
+//        occupied right now in the PMS. Stored per hotel (room_occupancy); used
+//        by the room-QR occupancy check (utils/occupancy.js) ONLY when the
+//        hotel's switch hotels.occupancy_check_enabled is on.
 //
 //  Token (integration_tokens) maps to one hotel + a mode:
 //    • live  → real orders only (TEST-marked orders skipped)
@@ -27,6 +32,7 @@ const express  = require('express');
 const router   = express.Router();
 const supabase = require('../utils/supabase');
 const { findKey, touchKey } = require('../utils/integrationKeys');
+const { logStatusEvent } = require('../utils/audit');
 
 // Bearer key → { hotelId, mode }. Attaches to req. 401 otherwise.
 // Keys are looked up by their hash (utils/integrationKeys) and "last used" is
@@ -41,6 +47,7 @@ async function tokenAuth(req, res, next) {
     req.posKeyId = k.id;
     req.posHotelId = k.hotelId;
     req.posMode = k.mode;
+    req.posKeyLast4 = tok.slice(-4);
     touchKey(k);
     next();
   } catch (e) { res.status(401).json({ error: 'unauthorized' }); }
@@ -172,6 +179,10 @@ router.post('/food-orders/:id/status', tokenAuth, async (req, res) => {
       .update({ status: want, updated_at: new Date().toISOString() })
       .eq('id', o.id).eq('hotel_id', req.posHotelId)[guard]('status', o.status).select('status').maybeSingle();
     if (uErr) throw uErr;
+    if (upd) {
+      await logStatusEvent(req, 'food', { id: o.id, hotelId: req.posHotelId, from: cur, to: upd.status,
+        actor: { type: 'integration', integration: `${req.posMode} key …${req.posKeyLast4} (${req.posKeyId})` } });
+    }
     res.json({ ok: true, changed: !!upd, status: upd ? upd.status : cur });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -249,6 +260,45 @@ router.post('/menu/items', tokenAuth, async (req, res) => {
       if (upErr) throw upErr;
     }
     res.json({ ok: true, saved: ok.map(r => r.id), rejected });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ── Occupied rooms from the PMS (room-QR occupancy check) ──────────────────────
+// Live key only (a test key must never decide whether real guests can order).
+// The whole set is replaced on every push; the time we RECEIVED it is what the
+// check uses for freshness (15 min), so a PMS clock that is off does not matter.
+// Writing this never changes ordering by itself: the check runs only for a
+// hotel whose occupancy_check_enabled switch is on.
+router.post('/occupancy', tokenAuth, async (req, res) => {
+  try {
+    if (req.posMode !== 'live') return res.status(403).json({ error: 'occupancy is sent with the live key only' });
+    const list = req.body && req.body.rooms;
+    if (!Array.isArray(list)) return res.status(400).json({ error: 'rooms[] required' });
+    if (list.length > 2000) return res.status(400).json({ error: 'at most 2000 rooms' });
+    const rooms = [...new Set(list.map(r => String(r == null ? '' : r).trim()).filter(r => r && r.length <= 60))]
+      .sort((x, y) => x.localeCompare(y, undefined, { numeric: true }));
+    const gen = req.body.generated_at ? new Date(req.body.generated_at) : null;
+    const row = {
+      hotel_id: req.posHotelId,
+      rooms,
+      generated_at: gen && !isNaN(gen.getTime()) ? gen.toISOString() : null,
+      received_at: new Date().toISOString(),
+      source: 'hmx',
+    };
+    const { error } = await supabase.from('room_occupancy').upsert(row, { onConflict: 'hotel_id' });
+    if (error) {
+      // table not created yet (migration not run): say so, nothing else is affected
+      if (['42P01', 'PGRST205', '42703', 'PGRST204'].includes(error.code)) return res.status(503).json({ error: 'occupancy not set up yet' });
+      throw error;
+    }
+    // Which of these rooms StayXPulse knows (HMX can show a mismatch).
+    const { data: known } = await supabase.from('rooms').select('number, kind, is_active').eq('hotel_id', req.posHotelId);
+    const have = new Set((known || []).filter(r => r.kind !== 'restaurant' && r.is_active !== false).map(r => String(r.number || '').trim().toLowerCase()));
+    const unknown = rooms.filter(r => !have.has(r.toLowerCase()));
+    res.set('Cache-Control', 'no-store');
+    res.json({ ok: true, rooms: rooms.length, unknown, received_at: row.received_at });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

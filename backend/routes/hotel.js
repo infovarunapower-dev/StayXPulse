@@ -9,6 +9,22 @@ const { isValidGstin } = require('../utils/gst');
 const supabase = require('../utils/supabase');
 const { fetchAll } = require('../utils/fetchAll');
 const { sendPushToHotel, vapidPublicKey } = require('../utils/push');
+const { occupancyGate, ROOM_NOT_OCCUPIED, MSG_ORDER, MSG_SERVICE } = require('../utils/occupancy');
+const { requesterFields, insertWithAudit, logStatusEvent } = require('../utils/audit');
+
+// Audit columns are stored, never shown to guests (guest responses drop them).
+const AUDIT_COLS = ['requester_ip', 'requester_ua'];
+// device: 'keep' (restaurant: the phone's own id, as before) | 'null' (room food
+// orders: the column existed and was always null for them, keep that shape) |
+// 'drop' (service requests: the column is new, so it is not sent at all).
+const forGuest = (row, device = 'keep') => {
+  if (!row || typeof row !== 'object') return row;
+  const out = { ...row };
+  for (const c of AUDIT_COLS) delete out[c];
+  if (device === 'drop') delete out.guest_device;
+  else if (device === 'null' && 'guest_device' in out) out.guest_device = null;
+  return out;
+};
 
 // Sunver Growth Engine (Requirement 3): the FIRST guest request a hotel ever
 // receives means the product actually worked for them → trial_activated. The
@@ -840,8 +856,12 @@ router.patch('/service-requests/:id/status', MW, async (req, res) => {
     if (!SR_STATUSES.includes(req.body.status)) return res.status(400).json({ success: false, message: 'Invalid status.' });
     const update = { status: req.body.status };
     if (req.body.status === 'completed') update.completed_at = new Date().toISOString();
+    // audit: the status before (best effort, never blocks the change)
+    let before = null;
+    try { ({ data: before } = await supabase.from('service_requests').select('status').eq('id', req.params.id).eq('hotel_id', req.hotelId).maybeSingle()); } catch (_) { /* ignore */ }
     const { data, error } = await supabase.from('service_requests').update(update).eq('id', req.params.id).eq('hotel_id', req.hotelId).select().single();
     if (error) throw error;
+    await logStatusEvent(req, 'service', { id: data.id, hotelId: req.hotelId, from: before ? before.status : null, to: data.status, actor: { type: 'staff', user: req.user } });
     res.json({ success: true, data });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
@@ -881,11 +901,15 @@ router.patch('/food-orders/:id/status', MW, async (req, res) => {
     if (!FO_STATUSES.includes(req.body.status)) return res.status(400).json({ success: false, message: 'Invalid status.' });
     // updated_at lets the POS integration feed detect status changes (incl.
     // cancelled). Self-heals if migration 025 hasn't run (column absent).
+    // audit: the status before (best effort, never blocks the change)
+    let before = null;
+    try { ({ data: before } = await supabase.from('food_orders').select('status').eq('id', req.params.id).eq('hotel_id', req.hotelId).maybeSingle()); } catch (_) { /* ignore */ }
     let { data, error } = await supabase.from('food_orders').update({ status: req.body.status, updated_at: new Date().toISOString() }).eq('id', req.params.id).eq('hotel_id', req.hotelId).select().single();
     if (error && /updated_at|column|schema cache/i.test(error.message || '')) {
       ({ data, error } = await supabase.from('food_orders').update({ status: req.body.status }).eq('id', req.params.id).eq('hotel_id', req.hotelId).select().single());
     }
     if (error) throw error;
+    await logStatusEvent(req, 'food', { id: data.id, hotelId: req.hotelId, from: before ? before.status : null, to: data.status, actor: { type: 'staff', user: req.user } });
     res.json({ success: true, data });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
@@ -1238,10 +1262,21 @@ router.get('/guest/:qrToken', async (req, res) => {
       serviceOptions = allSvc.some(r => r.is_default) ? active : [...defaults, ...active];
     }
 
+    // Occupancy check (hotels.occupancy_check_enabled, default off): only when the
+    // switch is ON does the answer carry `ordering`, so every other hotel's page
+    // gets exactly the same answer as before. allowed:false ⇒ the page says
+    // "Please contact reception" up front (the POSTs refuse too).
+    const extra = {};
+    if (hotel.occupancy_check_enabled === true && !isResto) {
+      const gate = await occupancyGate(room, true);
+      extra.ordering = gate.allowed ? { allowed: true, reason: gate.reason }
+        : { allowed: false, reason: gate.reason, code: ROOM_NOT_OCCUPIED, message: MSG_ORDER, serviceMessage: MSG_SERVICE };
+    }
+
     // `active` tells the guest page whether this hotel's subscription is live.
     // When false, the page shows a "temporarily unavailable" notice and the
     // order/request POSTs below also refuse — ordering stops until the hotel pays.
-    res.json({ success: true, data: { active: isHotelSubActive(hotel), hotel: { _id: hotel.id, hotelName: hotel.hotel_name, phone: hotel.phone, logoUrl: hotel.logo_url }, room: { _id: room.id, number: room.number, type: room.type, kind: isResto ? 'restaurant' : 'room', outletName: isResto ? (room.outlet_name || null) : null, tableNo: isResto ? (room.table_no || null) : null, wifiSsid: isResto ? null : (room.wifi_ssid || null), wifiPassword: isResto ? null : (room.wifi_password || null) }, menu, serviceOptions, kitchen: kitchenStatus(hotel) } });
+    res.json({ success: true, data: { ...extra, active: isHotelSubActive(hotel), hotel: { _id: hotel.id, hotelName: hotel.hotel_name, phone: hotel.phone, logoUrl: hotel.logo_url }, room: { _id: room.id, number: room.number, type: room.type, kind: isResto ? 'restaurant' : 'room', outletName: isResto ? (room.outlet_name || null) : null, tableNo: isResto ? (room.table_no || null) : null, wifiSsid: isResto ? null : (room.wifi_ssid || null), wifiPassword: isResto ? null : (room.wifi_password || null) }, menu, serviceOptions, kitchen: kitchenStatus(hotel) } });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
@@ -1279,6 +1314,12 @@ router.post('/guest/:qrToken/order', async (req, res) => {
       const windows = (ks.slots || []).map(s => `${s.open}–${s.close}`).join(', ');
       return res.status(403).json({ success: false, code: 'KITCHEN_CLOSED',
         message: `The kitchen is currently closed. Food ordering is open ${windows || `${ks.open}–${ks.close}`}.` });
+    }
+    // Occupancy gate (room QRs only; off unless the hotel's switch is on; any
+    // missing/stale/empty data or error ⇒ allowed, as before).
+    const occ = await occupancyGate(room);
+    if (!occ.allowed) {
+      return res.status(403).json({ success: false, code: ROOM_NOT_OCCUPIED, message: MSG_ORDER });
     }
 
     const { items, guestNote = '' } = req.body;
@@ -1320,7 +1361,11 @@ router.post('/guest/:qrToken/order', async (req, res) => {
       insert.table_no = room.table_no || null;
       insert.guest_device = guestDevice(req.body.device);
     }
-    const { data: order, error: orderError } = await supabase.from('food_orders').insert(insert).select().single();
+    // Audit (store only): requester IP + browser, and for room QRs the phone's
+    // random id too. Dropped automatically if the columns are not there yet.
+    const audit = requesterFields(req);
+    if (!isResto) audit.guest_device = guestDevice(req.body.device);
+    const { data: order, error: orderError } = await insertWithAudit('food_orders', insert, audit);
     if (orderError) throw orderError;
     // Push to the hotel's Android devices AFTER the insert succeeds. Awaited but
     // error-safe by contract (never throws) — so a push problem can't fail the
@@ -1336,7 +1381,7 @@ router.post('/guest/:qrToken/order', async (req, res) => {
       data: { type: 'food_order', id: order.id, route: '/hotel/food-orders' },
     });
     await maybeTrialActivated(room.hotel_id, 'food_orders');
-    res.status(201).json({ success: true, data: order, message: 'Order placed successfully!' });
+    res.status(201).json({ success: true, data: forGuest(order, isResto ? 'keep' : 'null'), message: 'Order placed successfully!' });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
@@ -1355,6 +1400,11 @@ router.post('/guest/:qrToken/service', async (req, res) => {
       return res.status(403).json({ success: false, code: 'HOTEL_INACTIVE',
         message: 'Service requests are temporarily unavailable right now. Please contact the front desk.' });
     }
+    // Occupancy gate (same rule as food orders).
+    const occ = await occupancyGate(room);
+    if (!occ.allowed) {
+      return res.status(403).json({ success: false, code: ROOM_NOT_OCCUPIED, message: MSG_SERVICE });
+    }
 
     const { type, note = '', scheduledFor } = req.body;
     if (!type || typeof type !== 'string' || !type.trim()) return res.status(400).json({ success: false, message: 'Request type required' });
@@ -1371,7 +1421,8 @@ router.post('/guest/:qrToken/service', async (req, res) => {
       if (ok) insert.scheduled_for = when.toISOString();
     }
 
-    const { data: sr, error: srError } = await supabase.from('service_requests').insert(insert).select().single();
+    const { data: sr, error: srError } = await insertWithAudit('service_requests', insert,
+      { ...requesterFields(req), guest_device: guestDevice(req.body.device) });
     if (srError) throw srError;
     await sendPushToHotel(room.hotel_id, {
       title: 'StayXPulse — Service Request',
@@ -1379,7 +1430,7 @@ router.post('/guest/:qrToken/service', async (req, res) => {
       data: { type: 'service_request', id: sr.id, route: '/hotel/service-requests' },
     });
     await maybeTrialActivated(room.hotel_id, 'service_requests');
-    res.status(201).json({ success: true, data: sr, message: 'Request submitted!' });
+    res.status(201).json({ success: true, data: forGuest(sr, 'drop'), message: 'Request submitted!' });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
@@ -1401,7 +1452,7 @@ router.get('/guest/:qrToken/orders', async (req, res) => {
         ? await supabase.from('food_orders').select('*').eq('room_id', room.id).eq('guest_device', device).gte('created_at', cutoff).order('created_at', { ascending: false }).limit(20)
         : { data: [] };
       res.set('Cache-Control', 'no-store');
-      const shapedR = (mine || []).map(o => ({ ...o, guest_device: undefined, order_number: orderShortCode(o.id), can_cancel: (o.status || 'pending') === 'pending' }));
+      const shapedR = (mine || []).map(o => ({ ...forGuest(o), guest_device: undefined, order_number: orderShortCode(o.id), can_cancel: (o.status || 'pending') === 'pending' }));
       return res.json({ success: true, data: { orders: shapedR, requests: [] } });
     }
     const [{ data: orders }, { data: requests }] = await Promise.all([
@@ -1412,8 +1463,8 @@ router.get('/guest/:qrToken/orders', async (req, res) => {
     // stale cached copy could keep showing yesterday's items past the reset.
     res.set('Cache-Control', 'no-store');
     // order_number = the same SX-… code the hotel's POS shows; can_cancel = only while still "pending"
-    const shaped = (orders || []).map(o => ({ ...o, order_number: orderShortCode(o.id), can_cancel: (o.status || 'pending') === 'pending' }));
-    res.json({ success: true, data: { orders: shaped, requests: requests || [] } });
+    const shaped = (orders || []).map(o => ({ ...forGuest(o, 'null'), order_number: orderShortCode(o.id), can_cancel: (o.status || 'pending') === 'pending' }));
+    res.json({ success: true, data: { orders: shaped, requests: (requests || []).map(r => forGuest(r, 'drop')) } });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
@@ -1459,6 +1510,8 @@ router.post('/guest/:qrToken/orders/:orderId/cancel', async (req, res) => {
       const { data: now } = await supabase.from('food_orders').select('status').eq('id', o.id).maybeSingle();
       return refuse((now && now.status) || 'preparing');
     }
+    await logStatusEvent(req, 'food', { id: o.id, hotelId: room.hotel_id, from: 'pending', to: 'cancelled',
+      actor: { type: 'guest', device: guestDevice(req.body?.device || req.query.device) } });
     await sendPushToHotel(room.hotel_id, {
       title: isResto ? 'StayXPulse — Resto Order Cancelled by Guest' : 'StayXPulse — Order Cancelled by Guest',
       body: isResto

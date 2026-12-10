@@ -14,6 +14,7 @@ const reset = (tables = {}, opts = {}) => {
   state = {
     tables: JSON.parse(JSON.stringify(tables)),
     missingCols: opts.missingCols || {},
+    missingTables: opts.missingTables || [],
     unique: { payments: ['payment_id'], ...(opts.unique || {}) },
     calls: [],
   };
@@ -45,6 +46,11 @@ class Query {
   neq(c, v) { this.filters.push(r => r[c] !== v); this.fcols = [...(this.fcols || []), c]; return this; }
   is(c, v)  { this.filters.push(r => (v === null ? r[c] == null : r[c] === v)); this.fcols = [...(this.fcols || []), c]; return this; }
   in(c, vs) { this.filters.push(r => vs.includes(r[c])); return this; }
+  gte(c, v) { this.filters.push(r => r[c] != null && r[c] >= v); return this; }
+  lte(c, v) { this.filters.push(r => r[c] != null && r[c] <= v); return this; }
+  gt(c, v)  { this.filters.push(r => r[c] != null && r[c] > v); return this; }
+  lt(c, v)  { this.filters.push(r => r[c] != null && r[c] < v); return this; }
+  upsert(obj, opts = {}) { this.op = 'upsert'; this.payload = obj; this.conflict = (opts.onConflict || 'id').split(',').map(x => x.trim()); return this; }
   or(expr) {
     // supports "col.is.null,col.lte.<iso>"
     const parts = expr.split(',').map(p => { const [c, op, ...rest] = p.split('.'); return { c, op, v: rest.join('.') }; });
@@ -71,7 +77,17 @@ class Query {
   exec() {
     const colErr = this.checkCols([...(this.fcols || []), ...(this.op === 'select' ? this.wanted() : []), ...(this.payload && !Array.isArray(this.payload) ? Object.keys(this.payload) : [])]);
     if (colErr) return { data: null, error: colErr, count: null };
+    if (state.missingTables && state.missingTables.includes(this.table)) return { data: null, error: { code: '42P01', message: `relation "${this.table}" does not exist` }, count: null };
     const rows = this.rows();
+    if (this.op === 'upsert') {
+      const items = Array.isArray(this.payload) ? this.payload : [this.payload];
+      const made = [];
+      for (const it of items) {
+        const hit = rows.find(r => this.conflict.every(c => r[c] === it[c]));
+        if (hit) { Object.assign(hit, it); made.push(hit); } else { const row = { id: `id-${idSeq++}`, ...it }; rows.push(row); made.push(row); }
+      }
+      return this.returning ? this.shape(made) : { data: null, error: null };
+    }
     if (this.op === 'insert') {
       const items = Array.isArray(this.payload) ? this.payload : [this.payload];
       const made = [];
