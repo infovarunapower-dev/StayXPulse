@@ -51,6 +51,7 @@ router.post('/login', async (req, res) => {
           id: hotel.id, hotelName: hotel.hotel_name, logoUrl: hotel.logo_url,
           subscriptionStatus: hotel.subscription_status,
           trialEndDate: hotel.trial_end_date, planValidTo: hotel.plan_valid_to,
+          hmxOwnsFoodStatus: hotel.hmx_owns_food_status === true,
         } : null,
       },
     });
@@ -300,6 +301,8 @@ router.get('/me', async (req, res) => {
           subscriptionStatus: hotel.subscription_status,
           trialStartDate: hotel.trial_start_date, trialEndDate: hotel.trial_end_date,
           planValidFrom: hotel.plan_valid_from, planValidTo: hotel.plan_valid_to,
+          // migration 032 switch (raw); the live lock (incl. HMX-down fail-open) is statusLock on GET /hotel/food-orders
+          hmxOwnsFoodStatus: hotel.hmx_owns_food_status === true,
         } : null,
       },
     });

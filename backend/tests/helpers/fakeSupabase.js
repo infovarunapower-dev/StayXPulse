@@ -45,6 +45,7 @@ class Query {
   eq(c, v)  { this.filters.push(r => r[c] === v); this.fcols = [...(this.fcols || []), c]; return this; }
   neq(c, v) { this.filters.push(r => r[c] !== v); this.fcols = [...(this.fcols || []), c]; return this; }
   is(c, v)  { this.filters.push(r => (v === null ? r[c] == null : r[c] === v)); this.fcols = [...(this.fcols || []), c]; return this; }
+  not(c, op, v) { if (op === 'is' && v === null) this.filters.push(r => r[c] != null); else this.filters.push(r => r[c] !== v); this.fcols = [...(this.fcols || []), c]; return this; }
   in(c, vs) { this.filters.push(r => vs.includes(r[c])); return this; }
   gte(c, v) { this.filters.push(r => r[c] != null && r[c] >= v); return this; }
   lte(c, v) { this.filters.push(r => r[c] != null && r[c] <= v); return this; }

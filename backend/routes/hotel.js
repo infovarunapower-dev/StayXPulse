@@ -11,6 +11,7 @@ const { fetchAll } = require('../utils/fetchAll');
 const { sendPushToHotel, vapidPublicKey } = require('../utils/push');
 const { occupancyGate, ROOM_NOT_OCCUPIED, MSG_ORDER, MSG_SERVICE } = require('../utils/occupancy');
 const { requesterFields, insertWithAudit, logStatusEvent } = require('../utils/audit');
+const hmxFoodLock = require('../utils/hmxFoodLock');
 
 // Audit columns are stored, never shown to guests (guest responses drop them).
 const AUDIT_COLS = ['requester_ip', 'requester_ua'];
@@ -891,7 +892,11 @@ router.get('/food-orders', MW, async (req, res) => {
 
     const { count: pendingCount } = await supabase.from('food_orders').select('*', { count: 'exact', head: true }).eq('hotel_id', req.hotelId).eq('status', 'pending');
 
-    res.json({ success: true, data, total: count, pendingCount });
+    // statusLock: the hotel's food order status comes from HMX (switch ON and
+    // HMX alive) → the dashboard hides the status controls. Additive key.
+    const lock = await hmxFoodLock.foodStatusLock(req.user.hotel);
+    res.json({ success: true, data, total: count, pendingCount,
+      statusLock: { locked: lock.locked, by: lock.locked ? 'hmx' : null, reason: lock.reason } });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
@@ -899,6 +904,11 @@ router.patch('/food-orders/:id/status', MW, async (req, res) => {
   try {
     const FO_STATUSES = ['pending', 'preparing', 'delivered', 'cancelled'];
     if (!FO_STATUSES.includes(req.body.status)) return res.status(400).json({ success: false, message: 'Invalid status.' });
+    // HMX owns food order status for this hotel (switch ON + HMX alive): refuse
+    // BEFORE reading or writing any order. Applies to every staff client (web,
+    // new and old Android apps). Room and restaurant-table orders alike.
+    const lock = await hmxFoodLock.foodStatusLock(req.user.hotel);
+    if (lock.locked) return res.status(409).json({ success: false, code: hmxFoodLock.CODE, message: hmxFoodLock.MESSAGE });
     // updated_at lets the POS integration feed detect status changes (incl.
     // cancelled). Self-heals if migration 025 hasn't run (column absent).
     // audit: the status before (best effort, never blocks the change)

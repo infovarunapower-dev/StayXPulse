@@ -5,6 +5,9 @@
 //        body { status: 'preparing' | 'delivered' | 'cancelled' } — the POS
 //        tells us how far the order is (HMX: KOT printed → preparing,
 //        checked out → delivered, cancelled on the POS → cancelled)
+//        For a hotel with hotels.hmx_owns_food_status ON this is the ONLY way
+//        a food order's status changes (besides the guest's own cancel while
+//        pending): staff changes are refused (utils/hmxFoodLock.js).
 //    GET /api/integration/menu                             (Bearer token)
 //    POST /api/integration/menu/items                      (Bearer token, LIVE key)
 //        body { items: [{ item_id, name, category, price, veg, available,
