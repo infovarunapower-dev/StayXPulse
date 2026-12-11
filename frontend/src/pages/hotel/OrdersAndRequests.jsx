@@ -162,6 +162,11 @@ export const ServiceRequests = () => {
 };
 
 // ── Food Orders ───────────────────────────────────────────────────────────────
+// Shown instead of the status control when HMX owns the hotel's food order status.
+const HmxNote = () => (
+  <span style={{fontSize:12,color:'var(--gray-500)'}} title="Status is managed in HMX">Status updates come from HMX</span>
+);
+
 export const FoodOrders = () => {
   const [data,        setData]     = useState([]);
   const [loading,     setLoading]  = useState(true);
@@ -173,6 +178,8 @@ export const FoodOrders = () => {
   const [total,       setTotal]    = useState(0);
   const [expanded,    setExpanded] = useState(null);
   const [exporting,   setExporting]= useState(false);
+  // HMX owns food order status for this hotel (switch ON + HMX alive): no status controls here
+  const [hmxLocked,   setHmxLocked]= useState(false);
   const REFRESH_MS = 30000;
 
   // Build the query string from the active filters (shared by load + export).
@@ -190,6 +197,7 @@ export const FoodOrders = () => {
       setData(r.data?.data || []);
       setTotal(r.data?.total || 0);
       setPending(r.data?.pendingCount || 0);
+      setHmxLocked(!!r.data?.statusLock?.locked);
     } catch { /* silent */ }
     finally { setLoading(false); }
   }, [buildQuery]);
@@ -202,7 +210,11 @@ export const FoodOrders = () => {
       await api.patch(`/hotel/food-orders/${id}/status`, { status });
       toast.success(`Order marked as ${status}`);
       load();
-    } catch { toast.error('Failed to update'); }
+    } catch (e) {
+      const d = e?.response?.data;
+      if (d?.code === 'STATUS_MANAGED_BY_HMX') { toast.error('Status updates come from HMX'); setHmxLocked(true); load(); }
+      else toast.error(d?.message || 'Failed to update');
+    }
   };
 
   // Export the CURRENTLY FILTERED orders to CSV (fetches up to 1000 matching
@@ -264,7 +276,7 @@ export const FoodOrders = () => {
     { label:'Amount',  sort: r => r.total_amount, render: r => <strong style={{color:'var(--success)'}}>{fmtCur(r.total_amount)}</strong> },
     { label:'Time',    sort: r => new Date(r.created_at).getTime(), render: r => <div style={{fontSize:12}}><div>{fmtDate(r.created_at)}</div><div style={{color:'var(--gray-400)'}}>{fmtTime(r.created_at)}</div></div> },
     { label:'Status',  sort: r => r.status, render: r => <Badge status={r.status} /> },
-    { label:'Action',  render: r => (
+    { label:'Action',  render: r => hmxLocked ? <HmxNote /> : (
       <select className="form-control" style={{padding:'5px 8px',fontSize:12,width:120}} value={r.status}
         onChange={e=>updateStatus(r.id,e.target.value)}>
         {STATUS_OPTS.map(s=><option key={s} value={s}>{s.charAt(0).toUpperCase()+s.slice(1)}</option>)}
@@ -278,6 +290,11 @@ export const FoodOrders = () => {
         subtitle={<span>Auto-refreshes every 30s &nbsp;·&nbsp; <span style={{color:pending>0?'var(--danger)':'var(--success)',fontWeight:700}}>{pending} pending</span></span>}
         action={<button className="btn btn-sm btn-outline" onClick={load}>↻ Refresh</button>}
       />
+      {hmxLocked && (
+        <div style={{marginBottom:12,padding:'8px 12px',borderRadius:8,background:'#EFF6FF',color:'#1E40AF',fontSize:13}}>
+          Status updates come from HMX: KOT printed → Preparing, checked out → Delivered, cancelled on the POS → Cancelled.
+        </div>
+      )}
       <div style={{display:'flex',gap:10,flexWrap:'wrap',alignItems:'center',marginBottom:16}}>
         <FilterBar filters={DATE_FILTERS}   active={dateFilter}   onChange={v=>{setDateF(v);setFrom('');setTo('');}} />
         <FilterBar filters={FOOD_STATUS_FILTERS} active={statusFilter} onChange={setStatusF} />
@@ -328,9 +345,11 @@ export const FoodOrders = () => {
                     <strong style={{color:'var(--success)',fontSize:17}}>{fmtCur(r.total_amount)}</strong>
                   </div>
                   <div className="sxp-pactions">
+                    {hmxLocked ? <HmxNote /> : (
                     <select className="form-control" value={r.status} onChange={e=>updateStatus(r.id,e.target.value)}>
                       {STATUS_OPTS.map(s=><option key={s} value={s}>{s.charAt(0).toUpperCase()+s.slice(1)}</option>)}
                     </select>
+                    )}
                   </div>
                 </div>
               ))}
